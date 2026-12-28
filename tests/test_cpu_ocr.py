@@ -1,5 +1,5 @@
 import json
-from threading import Event
+from threading import Barrier, Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -12,7 +12,7 @@ from comic_text_detector.inference import postprocess_yolo
 from comic_text_detector.utils.db_utils import SegDetectorRepresenter
 from mokuro import MokuroGenerator
 from mokuro.cache import cache
-from mokuro.fast_ocr import MODEL
+from mokuro.fast_ocr import MODEL, _ParallelOCR
 from mokuro.onnx_detector import _text_boxes, _text_lines
 from mokuro.volume import VolumeCollection
 
@@ -187,12 +187,51 @@ def test_offline_fast_mode_falls_back_to_local_torch_detector(tmp_path, monkeypa
     assert detector.call_args.kwargs["device"] == "cpu"
 
 
-def test_cpu_fast_initializes_detector_before_recognizer(monkeypatch):
+@pytest.mark.parametrize(("cpus", "batch", "parallel"), [(2, 4, False), (8, 1, False), (8, 4, True)])
+def test_cpu_fast_initializes_detector_before_recognizer(monkeypatch, cpus, batch, parallel):
     from mokuro import MangaPageOcr
 
     calls = []
     monkeypatch.setattr("mokuro.fast_ocr.check_dependencies", lambda: None)
     monkeypatch.setattr("mokuro.manga_page_ocr._onnx_detector", lambda: calls.append("detector") or object())
-    monkeypatch.setattr("mokuro.fast_ocr.load_fast_ocr", lambda: calls.append("recognizer") or object())
-    MangaPageOcr(fast=True, force_cpu=True)
-    assert calls == ["detector", "recognizer"]
+    monkeypatch.setattr("os.cpu_count", lambda: cpus)
+    monkeypatch.setattr("mokuro.fast_ocr.load_fast_ocr", lambda **kw: calls.append(kw) or object())
+    MangaPageOcr(fast=True, force_cpu=True, batch_size=batch)
+    assert calls == ["detector", {"parallel": parallel}]
+
+
+def test_parallel_recognizer_isolates_inputs_and_preserves_order():
+    barrier = Barrier(2, timeout=5)
+
+    class Reader:
+        def __init__(self):
+            self.backend = SimpleNamespace(sess=object(), buf=[])
+
+        def __call__(self, images):
+            self.backend.buf[:] = images
+            barrier.wait()
+            return self.backend.buf.copy()
+
+    reader = Reader()
+    ocr = _ParallelOCR(reader, [])
+    assert ocr.worker.backend.sess is reader.backend.sess
+    assert ocr.worker.backend.buf is not reader.backend.buf
+    for batch in [[4, 3, 1], [1, 2, 4, 3]]:
+        assert ocr(batch) == batch
+
+
+def test_parallel_recognizer_propagates_errors_and_recovers():
+    class Reader:
+        def __init__(self):
+            self.backend = SimpleNamespace(buf=[])
+
+        def __call__(self, images):
+            if None in images:
+                raise ValueError("invalid crop")
+            return images
+
+    ocr = _ParallelOCR(Reader(), [])
+    with pytest.raises(ValueError, match="invalid crop"):
+        ocr([None, 1])
+    assert ocr([2]) == [2]
+    assert ocr([3, 4]) == [3, 4]

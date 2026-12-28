@@ -19,7 +19,31 @@ def check_dependencies():
             raise ImportError(f"Missing {package}. Install --fast with pip install -r requirements-fast.txt")
 
 
-def load_fast_ocr():
+class _ParallelOCR:
+    """Run two independent crop groups against one set of ONNX weights."""
+
+    def __init__(self, reader, scratch):
+        from concurrent.futures import ThreadPoolExecutor
+        from copy import copy
+
+        # The pinned CPU backend writes preprocessed images into backend.buf.
+        # Share the thread-safe InferenceSession and vocabulary, never that buffer.
+        self.reader = reader
+        self.worker = copy(reader)
+        self.worker.backend = copy(reader.backend)
+        self.worker.backend.buf = scratch
+        self.pool = ThreadPoolExecutor(max_workers=1)
+
+    def __call__(self, images):
+        if not isinstance(images, (tuple, list)) or len(images) < 2:
+            return self.reader(images)
+        mid = len(images) // 2
+        first = self.pool.submit(self.worker, images[:mid])
+        last = self.reader(images[mid:])
+        return first.result() + last
+
+
+def load_fast_ocr(*, parallel=False):
     try:
         from huggingface_hub import hf_hub_download
         from manga_ocr_nar_small import MangaOcrNarSmall
@@ -37,6 +61,10 @@ def load_fast_ocr():
     root = download("config.json").parent
     download("nar_vocabulary_6817.json")
     download(onnx_file(root))
+    if parallel:
+        from manga_ocr_nar_small.preprocess import empty_inputs
+
+        return _ParallelOCR(MangaOcrNarSmall(backend="onnx", model_dir=root, threads=1), empty_inputs())
     return MangaOcrNarSmall(backend="onnx", model_dir=root, threads=min(2, os.cpu_count() or 1))
 
 

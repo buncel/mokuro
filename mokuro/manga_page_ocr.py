@@ -1,3 +1,5 @@
+import os
+
 from loguru import logger
 
 from mokuro import __version__
@@ -84,7 +86,8 @@ class MangaPageOcr:
             # Initialize the detector first. ONNX Runtime applies its
             # denormal setting only when the first session is created.
             self.text_detector = _onnx_detector() if device == "cpu" and detector_input_size == 1024 else None
-            self.mocr = load_fast_ocr()
+            parallel = device == "cpu" and self.batch_size > 1 and (os.cpu_count() or 1) >= 4
+            self.mocr = load_fast_ocr(parallel=parallel)
             if self.text_detector is not None:
                 return
 
