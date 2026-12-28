@@ -1,21 +1,20 @@
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Sequence, Optional, Union
 
 import fire
 from loguru import logger
 
-from mokuro import MokuroGenerator
-from mokuro import __version__
+from mokuro import MokuroGenerator, __version__
 from mokuro.legacy.overlay_generator import generate_legacy_html
 from mokuro.manga_page_ocr import validate_options
 from mokuro.volume import VolumeCollection
 
 
 def run(
-    *paths: Optional[Sequence[Union[str, Path]]],
-    parent_dir: Optional[Union[str, Path]] = None,
+    *paths: Sequence[str | Path] | None,
+    parent_dir: str | Path | None = None,
     pretrained_model_name_or_path: str = "kha-white/manga-ocr-base",
     force_cpu: bool = False,
     disable_confirmation: bool = False,
@@ -149,7 +148,7 @@ def run(
                 if legacy_html:
                     generate_legacy_html(volume, as_one_file=as_one_file, ignore_errors=ignore_errors)
 
-            except Exception:
+            except Exception:  # noqa: BLE001 - Log the traceback and continue with the other volumes.
                 logger.exception(f"Error while processing {volume.path_in}")
             else:
                 num_sucessful += 1

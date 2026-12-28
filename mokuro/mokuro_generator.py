@@ -75,7 +75,7 @@ class MokuroGenerator:
                 if ignore_errors:
                     logger.error(e)
                 else:
-                    raise e
+                    raise
 
         self.generate_mokuro_file(volume, ignore_errors=ignore_errors)
 
@@ -103,6 +103,6 @@ class MokuroGenerator:
                 if ignore_errors:
                     logger.error(e)
                 else:
-                    raise e
+                    raise
 
         dump_json(out, volume.path_mokuro)
