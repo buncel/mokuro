@@ -131,7 +131,7 @@ def test_cached_run_does_not_import_inference_libraries(tmp_path, input_data_roo
 import sys
 from mokuro.run import run
 run(sys.argv[1], disable_confirmation=True)
-assert not {'torch', 'manga_ocr', 'transformers', 'comic_text_detector'} & sys.modules.keys()
+assert not {'torch', 'manga_ocr', 'transformers', 'comic_text_detector', 'numpy', 'PIL', 'cv2'} & sys.modules.keys()
 """,
             str(tmp_path / "vol1"),
         ],
@@ -158,7 +158,7 @@ def test_only_split_lines_request_a_mask():
 
 
 def test_refinement_is_memoized_for_each_page(monkeypatch):
-    from mokuro import detection
+    from mokuro import detection, page_regions
 
     img = np.zeros((8, 8, 3), dtype=np.uint8)
     mask = np.zeros((8, 8), dtype=np.uint8)
@@ -170,11 +170,11 @@ def test_refinement_is_memoized_for_each_page(monkeypatch):
     detector._predict = Mock(return_value=(None, mask, None))
     detector.seg_rep = Mock(return_value=([np.empty((0, 4, 2))], [np.empty(0)]))
     monkeypatch.setattr(detection, "postprocess_yolo", Mock(return_value=[]))
-    monkeypatch.setattr(detection, "group_output", Mock(return_value=[]))
+    monkeypatch.setattr(page_regions, "group_output", Mock(return_value=[]))
     refine = Mock(return_value=mask)
     refine_extra = Mock(return_value=mask)
-    monkeypatch.setattr(detection, "refine_mask", refine)
-    monkeypatch.setattr(detection, "refine_undetected_mask", refine_extra)
+    monkeypatch.setattr(page_regions, "refine_mask", refine)
+    monkeypatch.setattr(page_regions, "refine_undetected_mask", refine_extra)
     _, first = detector.detect(img)
     refine.assert_not_called()
     refine_extra.assert_not_called()

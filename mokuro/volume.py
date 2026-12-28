@@ -34,14 +34,9 @@ class Title:
         return self._uuid
 
     def set_uuid(self, update_existing=True):
-        existing_title_uuids = set()
-
-        for path_mokuro in self.path.glob("*.mokuro"):
-            mokuro_data = load_json(path_mokuro)
-
-            title_uuid = mokuro_data.get("title_uuid")
-            if title_uuid is not None:
-                existing_title_uuids.add(title_uuid)
+        # Most files already carry the right ID. Only reopen those we have to update.
+        by_path = {path: load_json(path).get("title_uuid") for path in self.path.glob("*.mokuro")}
+        existing_title_uuids = set(by_path.values()) - {None}
 
         if len(existing_title_uuids) == 0:
             self._uuid = str(uuid.uuid4())
@@ -52,10 +47,9 @@ class Title:
             self._uuid = str(uuid.uuid4())
 
         if update_existing:
-            for path_mokuro in self.path.glob("*.mokuro"):
-                mokuro_data = load_json(path_mokuro)
-
-                if mokuro_data.get("title_uuid") != self._uuid:
+            for path_mokuro, old_uuid in by_path.items():
+                if old_uuid != self._uuid:
+                    mokuro_data = load_json(path_mokuro)
                     mokuro_data["title_uuid"] = self._uuid
                     dump_json(mokuro_data, path_mokuro)
 

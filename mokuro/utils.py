@@ -3,9 +3,6 @@ import shutil
 import zipfile
 from pathlib import Path
 
-import numpy as np
-from PIL import Image, UnidentifiedImageError
-
 
 class InvalidImage(Exception):
     def __init__(self, message="Corrupted file or unsupported type"):
@@ -14,6 +11,8 @@ class InvalidImage(Exception):
 
 class NumpyEncoder(json.JSONEncoder):
     def default(self, obj):
+        import numpy as np
+
         if isinstance(obj, np.ndarray):
             return obj.tolist()
         if isinstance(obj, np.generic):
@@ -28,12 +27,14 @@ def load_json(path):
 
 def dump_json(obj, path):
     with open(path, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, cls=NumpyEncoder)
+        f.write(json.dumps(obj, ensure_ascii=False, cls=NumpyEncoder))
 
 
 def imread(path):
     """Read an image as a BGR array. Animated images decode to their first frame."""
     import cv2
+    import numpy as np
+    from PIL import Image, UnidentifiedImageError
 
     try:
         with Image.open(path) as img:

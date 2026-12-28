@@ -1,3 +1,6 @@
+import os
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from json import JSONDecodeError
 
 from loguru import logger
@@ -20,6 +23,7 @@ class MokuroGenerator:
         self.fast = kwargs.get("fast", False)
         self.kwargs = kwargs
         self.mpocr = None
+        self._overlap = False
 
     def init_models(self):
         if self.mpocr is None:
@@ -29,6 +33,7 @@ class MokuroGenerator:
                 disable_ocr=self.disable_ocr,
                 **self.kwargs,
             )
+            self._overlap = self.fast and self.mpocr.text_detector.device == "cpu" and (os.cpu_count() or 1) >= 4
 
     def process_volume(self, volume: Volume, ignore_errors=False, no_cache=False):
         volume.path_ocr_cache.mkdir(parents=True, exist_ok=True)
@@ -43,6 +48,34 @@ class MokuroGenerator:
                 page.pop("img_path")
                 dump_json(page, json_path)
 
+        # Only one thread may use the recognizer and its scratch buffers.
+        # Prepare at most one page ahead and finish writing before export.
+        pending = None
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for path, recognize in self._page_jobs(volume, ignore_errors, no_cache):
+                if self._overlap:
+                    if pending is not None:
+                        pending.result()
+                    pending = pool.submit(self._save_page, path, recognize, ignore_errors)
+                else:
+                    self._save_page(path, recognize, ignore_errors)
+            if pending is not None:
+                pending.result()
+
+        self.generate_mokuro_file(volume, ignore_errors=ignore_errors)
+
+    @staticmethod
+    def _save_page(path, recognize, ignore_errors):
+        try:
+            result = recognize()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            dump_json(result, path)
+        except Exception as exc:
+            if not ignore_errors:
+                raise
+            logger.error(f"Could not process {path}: {exc}")
+
+    def _page_jobs(self, volume, ignore_errors, no_cache):
         img_paths = volume.get_img_paths()
         warned_about_model = False
 
@@ -68,16 +101,14 @@ class MokuroGenerator:
                         continue
 
                 self.init_models()
-                result = self.mpocr(volume.path_in / img_path_rel)
-                json_path.parent.mkdir(parents=True, exist_ok=True)
-                dump_json(result, json_path)
+                img_path = volume.path_in / img_path_rel
+                recognize = self.mpocr.prepare_page(img_path) if self._overlap else partial(self.mpocr, img_path)
             except Exception as e:
-                if ignore_errors:
-                    logger.error(e)
-                else:
+                if not ignore_errors:
                     raise
-
-        self.generate_mokuro_file(volume, ignore_errors=ignore_errors)
+                logger.error(f"Could not prepare {img_path_rel}: {e}")
+                continue
+            yield json_path, recognize
 
     @staticmethod
     def generate_mokuro_file(volume: Volume, ignore_errors=False):

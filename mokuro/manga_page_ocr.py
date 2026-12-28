@@ -1,6 +1,4 @@
-import numpy as np
 from loguru import logger
-from PIL import Image
 
 from mokuro import __version__
 from mokuro.utils import imread
@@ -11,6 +9,42 @@ def validate_options(batch_size, fast, disable_ocr, pretrained_model_name_or_pat
         raise ValueError("batch_size must be a positive integer")
     if fast and (disable_ocr or pretrained_model_name_or_path != "kha-white/manga-ocr-base"):
         raise ValueError("--fast cannot be combined with --disable_ocr or a custom Manga OCR model")
+
+
+def _device(force_cpu, fast):
+    if force_cpu:
+        return "cpu"
+    if fast:
+        # CPU-only wheels cannot provide an accelerator. Other builds must
+        # still probe for CUDA, ROCm or MPS as usual.
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            if version("torch").endswith("+cpu"):
+                return "cpu"
+        except PackageNotFoundError:
+            return "cpu"
+
+    import torch
+
+    if torch.cuda.is_available():
+        return "cuda"
+    return "mps" if torch.backends.mps.is_available() else "cpu"
+
+
+def _onnx_detector():
+    from mokuro.cache import cache
+    from mokuro.onnx_detector import OnnxPageDetector
+
+    try:
+        path = cache.comic_text_detector_onnx
+    except (OSError, ValueError) as exc:
+        # A failed download should never trigger a second download, especially offline.
+        if not cache.torch_detector_path.is_file():
+            raise
+        logger.warning(f"Could not load ONNX weights ({exc}). Using the cached PyTorch detector.")
+        return None
+    return OnnxPageDetector(path)
 
 
 class MangaPageOcr:
@@ -36,52 +70,58 @@ class MangaPageOcr:
         self.anchor_window = anchor_window
         self.disable_ocr = disable_ocr
 
-        if not self.disable_ocr:
-            # Cached volumes and --disable_ocr don't need the ML stack.
-            import torch
+        if self.disable_ocr:
+            return
 
-            from mokuro.cache import cache
-            from mokuro.detection import PageDetector
+        device = _device(force_cpu, fast)
+        if self.batch_size is None:
+            self.batch_size = {"cpu": 4, "cuda": 32, "mps": 8}[device]
+        logger.info(f"Initializing text detector, using device {device}")
+        if fast:
+            from mokuro.fast_ocr import check_dependencies, load_fast_ocr
 
-            if not force_cpu and torch.cuda.is_available():
-                device = "cuda"
-            elif not force_cpu and torch.backends.mps.is_available():
-                device = "mps"
-            else:
-                device = "cpu"
-            if self.batch_size is None:
-                self.batch_size = {"cpu": 4, "cuda": 32, "mps": 8}[device]
-            logger.info(f"Initializing text detector, using device {device}")
-            self.text_detector = PageDetector(
-                model_path=cache.comic_text_detector, input_size=detector_input_size, device=device, act="leaky"
-            )
-            if fast:
-                from mokuro.fast_ocr import load_fast_ocr
+            check_dependencies()
+            # Initialize the detector first. ONNX Runtime applies its
+            # denormal setting only when the first session is created.
+            self.text_detector = _onnx_detector() if device == "cpu" and detector_input_size == 1024 else None
+            self.mocr = load_fast_ocr()
+            if self.text_detector is not None:
+                return
 
-                self.mocr = load_fast_ocr()
-                if device == "cpu":
-                    # ONNX session creation can reset the detector's
-                    # flush-to-zero setting, making its convolutions very slow.
-                    torch.set_flush_denormal(True)
-            else:
-                from manga_ocr import MangaOcr
+        import torch
 
-                logger.info(f"Manga OCR batch size: {self.batch_size}")
-                self.mocr = MangaOcr(pretrained_model_name_or_path, force_cpu)
+        from mokuro.cache import cache
+        from mokuro.detection import PageDetector
 
-            if device == "cpu":
-                # Both recognizers use the same convolutional page detector.
-                self.text_detector.net.to(memory_format=torch.channels_last)
+        if device == "cpu" and fast:
+            # ONNX Runtime can reset the detector's flush-to-zero setting.
+            torch.set_flush_denormal(True)
+        self.text_detector = PageDetector(
+            model_path=cache.comic_text_detector, input_size=detector_input_size, device=device, act="leaky"
+        )
+        if device == "cpu":
+            self.text_detector.net.to(memory_format=torch.channels_last)
+        if not fast:
+            from manga_ocr import MangaOcr
+
+            logger.info(f"Manga OCR batch size: {self.batch_size}")
+            self.mocr = MangaOcr(pretrained_model_name_or_path, force_cpu)
 
     def __call__(self, img_path):
+        recognize = self.prepare_page(img_path)
+        return recognize()
+
+    def prepare_page(self, img_path):
+        """Detect text and return a callable that recognizes only the extracted crops."""
         img = imread(img_path)
         H, W, *_ = img.shape
         result = {"version": __version__, "img_width": W, "img_height": H, "blocks": []}
 
         if self.disable_ocr:
-            return result
+            return lambda: result
 
         import cv2
+        from PIL import Image
 
         if self.fast:
             from mokuro.fast_ocr import MODEL
@@ -126,13 +166,14 @@ class MangaPageOcr:
 
             result["blocks"].append(result_blk)
 
-        for (lines, line_idx), text in zip(destinations, self._recognize(crops), strict=True):
-            lines[line_idx] += text
-        return result
+        def recognize():
+            for (lines, line_idx), text in zip(destinations, self._recognize(crops), strict=True):
+                lines[line_idx] += text
+            return result
+
+        return recognize
 
     def _recognize(self, crops):
-        import torch
-
         if self.fast:
             from mokuro.fast_ocr import recognize_fast
 
@@ -140,6 +181,9 @@ class MangaPageOcr:
             for start in range(0, len(crops), self.batch_size):
                 texts.extend(recognize_fast(self.mocr, crops[start : start + self.batch_size]))
             return texts
+
+        import torch
+
         if self.batch_size == 1 or len(crops) <= 1 or not hasattr(torch, "inference_mode"):
             return [self.mocr(crop) for crop in crops]
 
@@ -179,6 +223,8 @@ class MangaPageOcr:
             return [line_crop], []
 
         else:
+            import numpy as np
+
             # Symmetric Gaussian window centered between the two middle pixels.
             offsets = np.arange(2 * textheight) - (textheight - 0.5)
             k = np.exp(-(offsets**2) / (2 * (textheight / 8) ** 2))

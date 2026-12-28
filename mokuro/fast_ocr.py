@@ -10,6 +10,15 @@ MODEL = "muscgab/manga-ocr-nar-small-distil"
 REVISION = "573f07297d851cb4d192ebb0d35180a33536c142"
 
 
+def check_dependencies():
+    """Fail before downloading a detector if the optional install is missing."""
+    from importlib.util import find_spec
+
+    for package in ("onnxruntime", "manga_ocr_nar_small", "huggingface_hub", "jaconv"):
+        if find_spec(package) is None:
+            raise ImportError(f"Missing {package}. Install --fast with pip install -r requirements-fast.txt")
+
+
 def load_fast_ocr():
     try:
         from huggingface_hub import hf_hub_download

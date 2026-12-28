@@ -2,7 +2,6 @@ import shutil
 from pathlib import Path
 from urllib.parse import quote
 
-import numpy as np
 from loguru import logger
 from yattag import Doc
 
@@ -249,14 +248,12 @@ def dropdown_menu(doc, tag, text):
 def get_page_html(result, img_path):
     doc, tag, text = Doc().tagtext()
 
-    # assign z-index ordering from largest to smallest boxes,
-    # so that smaller boxes don't get hidden underneath larger ones
-    if len(result["blocks"]) > 0:
-        boxes = np.array([b["box"] for b in result["blocks"]])
-        areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
-        z_idxs = np.argsort(np.argsort(-areas)) + 10
-    else:
-        z_idxs = []
+    # Keep smaller boxes on top without loading NumPy for cached volumes.
+    boxes = (block["box"] for block in result["blocks"])
+    areas = [(x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in boxes]
+    z_idxs = [0] * len(areas)
+    for z, i in enumerate(sorted(range(len(areas)), key=areas.__getitem__, reverse=True), start=10):
+        z_idxs[i] = z
 
     with tag("div", klass="pageContainer", style=get_container_style(result, quote(str(img_path.as_posix())))):
         for result_blk, z_index in zip(result["blocks"], z_idxs):
@@ -275,16 +272,17 @@ def get_box_style(result_blk, z_index, W, H, expand=0):
     w = xmax - xmin
     h = ymax - ymin
 
-    xmin = np.clip(xmin - int(w * expand / 2), 0, W)
-    ymin = np.clip(ymin - int(h * expand / 2), 0, H)
-    xmax = np.clip(xmax + int(w * expand / 2), 0, W)
-    ymax = np.clip(ymax + int(h * expand / 2), 0, H)
+    dx, dy = int(w * expand / 2), int(h * expand / 2)
+    xmin = max(0, min(xmin - dx, W))
+    ymin = max(0, min(ymin - dy, H))
+    xmax = max(0, min(xmax + dx, W))
+    ymax = max(0, min(ymax + dy, H))
 
     w = xmax - xmin
     h = ymax - ymin
 
     font_size = result_blk["font_size"]
-    font_size = np.clip(font_size, 12, 32)
+    font_size = type(font_size)(max(12, min(font_size, 32)))
 
     box_style = {
         "left": xmin,

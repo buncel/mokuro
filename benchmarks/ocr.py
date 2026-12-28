@@ -48,14 +48,16 @@ def main():
     parser.add_argument("--volume", type=Path, default=ROOT / "tests/data/input/test0/vol1")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--force-cpu", action="store_true")
-    parser.add_argument("--fast", action="store_true", help="Compare the optional CPU recognizer with the original")
-    parser.add_argument("--model", help="Hugging Face model ID or absolute path to the model")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--fast", action="store_true", help="Compare the optional CPU recognizer with the original")
+    modes.add_argument("--both-fast", action="store_true", help="Use --fast on both checkouts and require equal output")
+    modes.add_argument("--model", help="Hugging Face model ID or absolute path to the model")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
     options = ["--force_cpu"] if args.force_cpu else []
-    if args.model and args.fast:
-        parser.error("--model and --fast are mutually exclusive")
+    if args.both_fast:
+        options.append("--fast")
     if args.model:
         options.append(f"--pretrained_model_name_or_path={args.model}")
 
@@ -76,6 +78,8 @@ def main():
                         raise RuntimeError(f"{name} {mode} is inconsistent with its first run")
                     timings[mode][name].append(elapsed)
 
+    if args.both_fast and outputs["baseline"] != outputs["candidate"]:
+        raise RuntimeError("Fast page data changed")
     geometry, original = split_output(outputs["baseline"])
     new_geometry, updated = split_output(outputs["candidate"])
     if geometry != new_geometry:

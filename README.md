@@ -119,13 +119,22 @@ fork checkout and run it on a new volume.
 
 ```bash
 python -m pip install -r requirements-fast.txt
-mokuro --fast /path/to/volume
+mokuro /path/to/volume --fast --force_cpu
 ```
 
-The first run downloads a pinned ONNX graph and vocabulary. Both modes reuse
-existing page results to protect manual corrections. To deliberately replace
-them with fresh predictions, add `--no_cache`. Pages recognized with `--fast`
-include the model ID in `ocr_model`.
+Omit `--force_cpu` for automatic detector device selection. On CPU at the
+default 1024 px detector size, fast mode runs both models in ONNX Runtime.
+On machines with at least four logical CPUs it also detects the next page
+while recognizing the current page. Other detector sizes and GPU detection
+continue to use PyTorch.
+
+The first run downloads the recognizer and vocabulary. CPU fast mode also
+downloads a checksum-verified ONNX export of the detector (95 MB) once.
+With `HF_HUB_OFFLINE=1`, it can fall back to the cached PyTorch detector
+if the ONNX file is missing. Both modes reuse existing page results to
+protect manual corrections. To deliberately replace them with fresh
+predictions, add `--no_cache`. Pages recognized with `--fast` include the
+model ID in `ocr_model`.
 
 ### Comparing two checkouts
 
@@ -143,16 +152,29 @@ process runs on a temporary copy. Timings include startup, processing and
 writing both .mokuro and HTML output. The benchmark reports fresh and cached
 medians separately and fails if page data, text or geometry differ. With
 `--fast` it counts lines that differ from standard OCR and still checks the
-page order, coordinates and repeatability of each mode.
+page order, coordinates and repeatability of each mode. To compare two
+versions of fast mode and require identical page data, use
+`--both-fast --force-cpu` instead.
 
 On the six bundled pages, three fresh CPU runs of the original fork
 (`9f79b128`) took 190.0–255.8 s (median 245.4 s). With `--fast`, three
 runs took 17.1–22.6 s (median 22.3 s, **11.0× faster**). All 125 lines
 retained the same geometry. At `2833221` the default recognizer reproduced
-all the original text in a separate 52.7 s run. The CPU detector now uses
-PyTorch's channels-last memory format in both modes.
+all the original text in a separate 52.7 s run.
 
-The test used nine virtual CPUs on a Xeon Platinum 8573C, PyTorch 2.9.1,
+In a separate comparison against the previous CPU fast mode (`3e8dfece`),
+three paired runs with alternating checkout order gave these medians.
+
+| Six-page CLI run | Previous fast mode | ONNX detector and page overlap | Speedup |
+| --- | ---: | ---: | ---: |
+| Fresh OCR | 20.078 s | 14.991 s | 1.34× |
+| Cached pages | 0.318 s | 0.233 s | 1.37× |
+
+Fresh runs varied from 15.9–23.1 s before and 13.5–20.0 s after. The
+page data and HTML also matched the previous fast mode on JPEG, WebP
+and AVIF versions of these same six pages (125 lines per format).
+
+The tests used nine virtual CPUs on a Xeon Platinum 8573C, PyTorch 2.9.1,
 Transformers 4.57.6, Manga OCR 0.1.16 and ONNX Runtime 1.32.0. Weights were
 already downloaded. Other hardware and page layouts may give different results.
 
