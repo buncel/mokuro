@@ -124,9 +124,10 @@ mokuro /path/to/volume --fast --force_cpu
 
 Omit `--force_cpu` for automatic detector device selection. On CPU at the
 default 1024 px detector size, fast mode runs both models in ONNX Runtime.
-On machines with at least four logical CPUs it also detects the next page
-while recognizing the current page. Other detector sizes and GPU detection
-continue to use PyTorch.
+On machines with at least four logical CPUs it detects the next page
+while recognizing the current page. Two crop groups share the same model
+weights and use separate input buffers. Use `--batch_size=1` to process
+one crop at a time. Other detector sizes and GPU detection use PyTorch.
 
 The first run downloads the recognizer and vocabulary. CPU fast mode also
 downloads a checksum-verified ONNX export of the detector (95 MB) once.
@@ -162,17 +163,21 @@ runs took 17.1–22.6 s (median 22.3 s, **11.0× faster**). All 125 lines
 retained the same geometry. At `2833221` the default recognizer reproduced
 all the original text in a separate 52.7 s run.
 
-In a separate comparison against the previous CPU fast mode (`3e8dfece`),
-three paired runs with alternating checkout order gave these medians.
+In a separate comparison of CPU fast mode at `3e8dfece` and `fe8b6795`,
+five paired runs with alternating checkout order gave these medians.
 
-| Six-page CLI run | Previous fast mode | ONNX detector and page overlap | Speedup |
+| Six-page CLI run | Previous fast mode | Updated fast mode | Speedup |
 | --- | ---: | ---: | ---: |
-| Fresh OCR | 20.078 s | 14.991 s | 1.34× |
-| Cached pages | 0.318 s | 0.233 s | 1.37× |
+| Fresh OCR | 22.003 s | 14.038 s | 1.57× |
+| Cached pages | 0.252 s | 0.188 s | 1.34× |
 
-Fresh runs varied from 15.9–23.1 s before and 13.5–20.0 s after. The
+Fresh runs varied from 19.6–22.7 s before and 11.9–17.2 s after. The
 page data and HTML also matched the previous fast mode on JPEG, WebP
 and AVIF versions of these same six pages (125 lines per format).
+
+See the [CPU experiments](benchmarks/cpu/README.md) for the individual
+runs and benchmarks of C++ preprocessing, alternative runtimes and detector
+graph changes.
 
 The tests used nine virtual CPUs on a Xeon Platinum 8573C, PyTorch 2.9.1,
 Transformers 4.57.6, Manga OCR 0.1.16 and ONNX Runtime 1.32.0. Weights were
