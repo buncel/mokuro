@@ -49,6 +49,7 @@ build-backend = "setuptools.build_meta"
 include = ["mokuro*", "comic_text_detector*"]
 
 [tool.setuptools.package-data]
+mokuro = ["assets/*.js", "assets/icons/*.svg", "legacy/*.js", "legacy/*.css"]
 comic_text_detector = ["LICENSE"]
 
 [tool.setuptools.dynamic]

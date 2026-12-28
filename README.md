@@ -145,6 +145,18 @@ medians separately and fails if page data, text or geometry differ. With
 `--fast` it counts lines that differ from standard OCR and still checks the
 page order, coordinates and repeatability of each mode.
 
+On the six bundled pages, three fresh CPU runs of the original fork
+(`9f79b128`) took 190.0–255.8 s (median 245.4 s). With `--fast`, three
+runs took 17.1–22.6 s (median 22.3 s, **11.0× faster**). All 125 lines
+retained the same geometry. A separate run with the default recognizer took
+52.7 s and reproduced all the text.
+`--fast` differed on 24 lines. This measures agreement with the original
+output. We did not have a human transcription for comparison.
+
+The test used nine virtual CPUs on a Xeon Platinum 8573C, PyTorch 2.9.1,
+Transformers 4.57.6, Manga OCR 0.1.16 and ONNX Runtime 1.32.0. Weights were
+already downloaded. Other hardware and page layouts may give different results.
+
 ## Other options
 
 ```

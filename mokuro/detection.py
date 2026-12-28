@@ -6,12 +6,25 @@ import cv2
 import numpy as np
 import torch
 
+from comic_text_detector.basemodel import TEXTDET_INFERENCE
 from comic_text_detector.inference import TextDetector, postprocess_mask, postprocess_yolo, preprocess_img
 from comic_text_detector.utils.textblock import group_output
 from comic_text_detector.utils.textmask import REFINEMASK_ANNOTATION, refine_mask, refine_undetected_mask
 
 
 class PageDetector(TextDetector):
+    def _predict(self, pixels):
+        # Match the pinned TextDetBase and DBHead inference path. The line
+        # extractor reads only channel 0, so skip the threshold branch and
+        # the concatenation of two full-resolution maps.
+        proposals, features = self.net.blk_det(pixels, detect=True)
+        mask, (f80, f40, u40) = self.net.text_seg(*features, forward_mode=TEXTDET_INFERENCE)
+        head = self.net.text_det
+        u80 = head.upconv3(torch.cat((f40, u40), dim=1))
+        x = head.upconv4(torch.cat((f80, u80), dim=1))
+        maps = head.binarize(head.conv(x)).sigmoid()
+        return proposals[0], mask, maps
+
     @torch.no_grad()
     def detect(self, img):
         """Torch path from comic_text_detector.inference.TextDetector.__call__.
@@ -20,7 +33,7 @@ class PageDetector(TextDetector):
         public call always refines every mask, even when no line needs a cut.
         """
         pixels, _, dw, dh = preprocess_img(img, input_size=self.input_size, device=self.device, half=self.half)
-        boxes, mask, maps = self.net(pixels)
+        boxes, mask, maps = self._predict(pixels)
 
         height, width = img.shape[:2]
         scale = (width / (self.input_size[0] - dw), height / (self.input_size[1] - dh))

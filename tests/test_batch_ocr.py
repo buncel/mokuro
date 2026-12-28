@@ -167,7 +167,7 @@ def test_refinement_is_memoized_for_each_page(monkeypatch):
     detector.conf_thresh = detector.nms_thresh = 0.5
     detector.device = "cpu"
     detector.half = False
-    detector.net = Mock(return_value=(None, mask, None))
+    detector._predict = Mock(return_value=(None, mask, None))
     detector.seg_rep = Mock(return_value=([np.empty((0, 4, 2))], [np.empty(0)]))
     monkeypatch.setattr(detection, "postprocess_yolo", Mock(return_value=[]))
     monkeypatch.setattr(detection, "group_output", Mock(return_value=[]))
@@ -236,3 +236,26 @@ def test_fast_mode_rejects_conflicting_options(options):
         run(fast=True, **options)
     with pytest.raises(ValueError, match="--fast"):
         MangaPageOcr(fast=True, **options)
+
+
+@torch.no_grad()
+def test_detector_keeps_the_same_line_probabilities():
+    from comic_text_detector.basemodel import TEXTDET_INFERENCE, DBHead
+    from mokuro.detection import PageDetector
+
+    # Compare against the actual pinned head on a small synthetic feature
+    # pyramid. No downloaded weights or GPU are needed.
+    head = DBHead(64, act="leaky").eval()
+    features = (torch.randn(1, 128, 4, 4), torch.randn(1, 256, 2, 2), torch.randn(1, 256, 2, 2))
+    expected = head(*features, step_eval=False)
+    detector = PageDetector.__new__(PageDetector)
+    detector.net = SimpleNamespace(
+        blk_det=Mock(return_value=(["boxes"], [])),
+        text_seg=Mock(return_value=("mask", features)),
+        text_det=head,
+    )
+
+    boxes, mask, maps = detector._predict(None)
+    detector.net.text_seg.assert_called_once_with(forward_mode=TEXTDET_INFERENCE)
+    assert (boxes, mask) == ("boxes", "mask")
+    assert torch.equal(maps, expected[:, :1])
