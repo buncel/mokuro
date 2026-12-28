@@ -9,6 +9,7 @@ from loguru import logger
 from mokuro import MokuroGenerator
 from mokuro import __version__
 from mokuro.legacy.overlay_generator import generate_legacy_html
+from mokuro.manga_page_ocr import validate_options
 from mokuro.volume import VolumeCollection
 
 
@@ -25,6 +26,8 @@ def run(
     legacy_html: bool = True,
     as_one_file: bool = True,
     version: bool = False,
+    batch_size: int | None = None,
+    fast: bool = False,
 ):
     """
     Process manga volumes with mokuro.
@@ -42,11 +45,15 @@ def run(
         legacy_html: Enable legacy HTML output. If True, acts as if --unzip is True.
         as_one_file: Applies only to legacy HTML. If False, generate separate CSS and JS files instead of embedding them in the HTML file.
         version: Print the version of mokuro and exit.
+        fast: Use the optional distilled CPU recognizer. This changes OCR results.
+        batch_size: Maximum number of text crops to recognize together. Use 1 for single-crop OCR.
     """
 
     if version:
         print(f"{__version__}")
         return
+
+    validate_options(batch_size, fast, disable_ocr, pretrained_model_name_or_path)
 
     if disable_ocr:
         logger.info("Running with OCR disabled")
@@ -117,7 +124,11 @@ def run(
             return
 
     mg = MokuroGenerator(
-        pretrained_model_name_or_path=pretrained_model_name_or_path, force_cpu=force_cpu, disable_ocr=disable_ocr
+        pretrained_model_name_or_path=pretrained_model_name_or_path,
+        force_cpu=force_cpu,
+        disable_ocr=disable_ocr,
+        batch_size=batch_size,
+        fast=fast,
     )
 
     with TemporaryDirectory() as tmp_dir:

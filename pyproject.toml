@@ -23,7 +23,6 @@ dependencies = [
     "Pillow>=11.3",
     "pyclipper",
     "requests",
-    "scipy",
     "shapely",
     "torch>=1.7.0",
     "torchsummary",

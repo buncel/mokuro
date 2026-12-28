@@ -3,7 +3,6 @@ import shutil
 import zipfile
 from pathlib import Path
 
-import cv2
 import numpy as np
 from PIL import Image, UnidentifiedImageError
 
@@ -34,6 +33,8 @@ def dump_json(obj, path):
 
 def imread(path):
     """Read an image as a BGR array. Animated images decode to their first frame."""
+    import cv2
+
     try:
         with Image.open(path) as img:
             return cv2.cvtColor(np.array(img.convert("RGB")), cv2.COLOR_RGB2BGR)

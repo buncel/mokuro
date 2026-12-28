@@ -43,11 +43,15 @@ try installing Python from the [official site](https://www.python.org/downloads)
 If you want to run with GPU, install PyTorch as described [here](https://pytorch.org/get-started/locally/#start-locally),
 otherwise this step can be skipped.
 
-Run in command line:
+To install this fork with its pinned text detector, run these commands from the checkout.
 
-```commandline
-pip3 install mokuro
+```bash
+git submodule sync --recursive
+git submodule update --init --recursive
+python -m pip install -e .
 ```
+
+The `mokuro` package on PyPI installs the upstream release.
 
 # Usage
 
@@ -90,10 +94,63 @@ You can process all volumes by running:
 mokuro --parent_dir manga_title/
 ```
 
+## OCR performance
+
+Mokuro groups text crops of similar shape on each page. The default batch size is
+4 on CPU, 32 on CUDA and ROCm, and 8 on MPS. On a CUDA or ROCm out-of-memory
+error, Mokuro halves the batch and retries the unfinished crops. Use
+`--batch_size=1` for the original one-crop-at-a-time recognition path.
+
+The CLI defaults to at most three OpenMP threads to reduce contention in the
+decoder. It respects an existing `OMP_NUM_THREADS` or `MKL_NUM_THREADS` setting.
+The Python API leaves thread settings to the caller. Fully cached runs skip
+loading the detector and OCR libraries.
+
+### Optional fast CPU recognition
+
+For noncommercial use, `--fast` selects
+[manga-ocr-nar-small-distil](https://huggingface.co/muscgab/manga-ocr-nar-small-distil)
+by muscgab. The weights are licensed
+[CC BY-NC-SA 4.0](https://huggingface.co/muscgab/manga-ocr-nar-small-distil/blob/main/LICENSE_MODEL).
+The model reads up to 65 characters per crop in one pass on CPU. Text can differ,
+especially on sound effects, long lines and stylized lettering. The detector
+still uses the usual device selection. Install the optional backend from the
+fork checkout and run it on a new volume.
+
+```bash
+python -m pip install -r requirements-fast.txt
+mokuro --fast /path/to/volume
+```
+
+The first run downloads a pinned ONNX graph and vocabulary. Both modes reuse
+existing page results to protect manual corrections. To deliberately replace
+them with fresh predictions, add `--no_cache`. Pages recognized with `--fast`
+include the model ID in `ocr_model`.
+
+### Comparing two checkouts
+
+Use the same Python environment and locally cached model weights for both
+checkouts. From this checkout, run the following command with the path to the
+original checkout, including its detector submodule.
+
+```bash
+python benchmarks/ocr.py /path/to/original-mokuro --runs 3
+```
+
+The benchmark uses six bundled pages by default. Pass `--volume /path/to/images`
+to try another image directory or `--force-cpu` to test CPU inference. Each CLI
+process runs on a temporary copy. Timings include startup, processing and
+writing both .mokuro and HTML output. The benchmark reports fresh and cached
+medians separately and fails if page data, text or geometry differ. With
+`--fast` it counts lines that differ from standard OCR and still checks the
+page order, coordinates and repeatability of each mode.
+
 ## Other options
 
 ```
 --pretrained_model_name_or_path: Name or path of the manga-ocr model.
+--fast: Use optional CPU recognition with different model weights and text output.
+--batch_size: Maximum text crops per OCR batch. Set to 1 for single-crop recognition.
 --force_cpu: Force the use of CPU even if CUDA is available.
 --disable_confirmation: Disable confirmation prompt. If False, the user will be prompted to confirm the list of volumes to be processed.
 --disable_ocr: Disable OCR processing. Generate mokuro/HTML files without OCR results.

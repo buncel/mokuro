@@ -1,15 +1,16 @@
-import cv2
 import numpy as np
-from PIL import Image
 from loguru import logger
-from scipy.signal.windows import gaussian
+from PIL import Image
 
-from comic_text_detector.inference import TextDetector
-from manga_ocr import MangaOcr
 from mokuro import __version__
-from mokuro.cache import cache
 from mokuro.utils import imread
-import torch
+
+
+def validate_options(batch_size, fast, disable_ocr, pretrained_model_name_or_path):
+    if batch_size is not None and (type(batch_size) is not int or batch_size < 1):
+        raise ValueError("batch_size must be a positive integer")
+    if fast and (disable_ocr or pretrained_model_name_or_path != "kha-white/manga-ocr-base"):
+        raise ValueError("--fast cannot be combined with --disable_ocr or a custom Manga OCR model")
 
 
 class MangaPageOcr:
@@ -23,7 +24,12 @@ class MangaPageOcr:
         max_ratio_hor=8,
         anchor_window=2,
         disable_ocr=False,
+        batch_size=None,
+        fast=False,
     ):
+        validate_options(batch_size, fast, disable_ocr, pretrained_model_name_or_path)
+        self.fast = fast
+        self.batch_size = batch_size
         self.text_height = text_height
         self.max_ratio_vert = max_ratio_vert
         self.max_ratio_hor = max_ratio_hor
@@ -31,17 +37,38 @@ class MangaPageOcr:
         self.disable_ocr = disable_ocr
 
         if not self.disable_ocr:
+            # Cached volumes and --disable_ocr don't need the ML stack.
+            import torch
+
+            from mokuro.cache import cache
+            from mokuro.detection import PageDetector
+
             if not force_cpu and torch.cuda.is_available():
                 device = "cuda"
             elif not force_cpu and torch.backends.mps.is_available():
                 device = "mps"
             else:
                 device = "cpu"
+            if self.batch_size is None:
+                self.batch_size = {"cpu": 4, "cuda": 32, "mps": 8}[device]
             logger.info(f"Initializing text detector, using device {device}")
-            self.text_detector = TextDetector(
+            self.text_detector = PageDetector(
                 model_path=cache.comic_text_detector, input_size=detector_input_size, device=device, act="leaky"
             )
-            self.mocr = MangaOcr(pretrained_model_name_or_path, force_cpu)
+            if fast:
+                from mokuro.fast_ocr import load_fast_ocr
+
+                self.mocr = load_fast_ocr()
+                if device == "cpu":
+                    # ONNX session creation can reset the detector's
+                    # flush-to-zero setting, making its convolutions very slow.
+                    torch.set_flush_denormal(True)
+                    self.text_detector.net.to(memory_format=torch.channels_last)
+            else:
+                from manga_ocr import MangaOcr
+
+                logger.info(f"Manga OCR batch size: {self.batch_size}")
+                self.mocr = MangaOcr(pretrained_model_name_or_path, force_cpu)
 
     def __call__(self, img_path):
         img = imread(img_path)
@@ -51,8 +78,17 @@ class MangaPageOcr:
         if self.disable_ocr:
             return result
 
-        mask, mask_refined, blk_list = self.text_detector(img, refine_mode=1, keep_undetected_mask=True)
-        for blk_idx, blk in enumerate(blk_list):
+        import cv2
+
+        if self.fast:
+            from mokuro.fast_ocr import MODEL
+
+            result["ocr_model"] = MODEL
+
+        crops = []
+        destinations = []
+        blk_list, mask_refined = self.text_detector.detect(img)
+        for blk in blk_list:
             result_blk = {
                 "box": list(blk.xyxy),
                 "vertical": blk.vertical,
@@ -67,7 +103,7 @@ class MangaPageOcr:
                 else:
                     max_ratio = self.max_ratio_hor
 
-                line_crops, cut_points = self.split_into_chunks(
+                line_crops, _ = self.split_into_chunks(
                     img,
                     mask_refined,
                     blk,
@@ -77,18 +113,57 @@ class MangaPageOcr:
                     anchor_window=self.anchor_window,
                 )
 
-                line_text = ""
+                result_blk["lines_coords"].append(line.tolist())
+                result_blk["lines"].append("")
                 for line_crop in line_crops:
                     if blk.vertical:
                         line_crop = cv2.rotate(line_crop, cv2.ROTATE_90_CLOCKWISE)
-                    line_text += self.mocr(Image.fromarray(line_crop))
-
-                result_blk["lines_coords"].append(line.tolist())
-                result_blk["lines"].append(line_text)
+                    crops.append(Image.fromarray(line_crop))
+                    destinations.append((result_blk["lines"], line_idx))
 
             result["blocks"].append(result_blk)
 
+        for (lines, line_idx), text in zip(destinations, self._recognize(crops), strict=True):
+            lines[line_idx] += text
         return result
+
+    def _recognize(self, crops):
+        import torch
+
+        if self.fast:
+            from mokuro.fast_ocr import recognize_fast
+
+            texts = []
+            for start in range(0, len(crops), self.batch_size):
+                texts.extend(recognize_fast(self.mocr, crops[start : start + self.batch_size]))
+            return texts
+        if self.batch_size == 1 or len(crops) <= 1 or not hasattr(torch, "inference_mode"):
+            return [self.mocr(crop) for crop in crops]
+
+        # Beam search waits for the longest sequence. Group similarly shaped
+        # crops, then scatter the results back before concatenating split lines.
+        order = sorted(range(len(crops)), key=lambda i: max(crops[i].size) / min(crops[i].size))
+        texts = [""] * len(crops)
+        start = 0
+        while start < len(order):
+            indices = order[start : start + self.batch_size]
+            try:
+                batch = self._recognize_batch([crops[i] for i in indices])
+            except getattr(torch.cuda, "OutOfMemoryError", ()):
+                if len(indices) == 1:
+                    raise
+                self.batch_size = len(indices) // 2
+                logger.warning(f"Insufficient GPU memory, reducing batch size to {self.batch_size}")
+                continue
+            for i, text in zip(indices, batch, strict=True):
+                texts[i] = text
+            start += len(indices)
+        return texts
+
+    def _recognize_batch(self, crops):
+        from mokuro.recognition import recognize_batch
+
+        return recognize_batch(self.mocr, crops)
 
     @staticmethod
     def split_into_chunks(img, mask_refined, blk, line_idx, textheight, max_ratio=16, anchor_window=2):
@@ -101,8 +176,12 @@ class MangaPageOcr:
             return [line_crop], []
 
         else:
-            k = gaussian(textheight * 2, textheight / 8)
+            # Symmetric Gaussian window centered between the two middle pixels.
+            offsets = np.arange(2 * textheight) - (textheight - 0.5)
+            k = np.exp(-(offsets**2) / (2 * (textheight / 8) ** 2))
 
+            if callable(mask_refined):
+                mask_refined = mask_refined()
             line_mask = blk.get_transformed_region(mask_refined, line_idx, textheight)
             num_chunks = int(np.ceil(ratio / max_ratio))
 
@@ -110,8 +189,8 @@ class MangaPageOcr:
 
             line_density = line_mask.sum(axis=0)
             line_density = np.convolve(line_density, k, "same")
-            line_density /= line_density.max()
-
+            # Only the argmin matters. Scaling by the maximum would also
+            # divide by zero for empty masks.
             anchor_window *= textheight
 
             cut_points = []

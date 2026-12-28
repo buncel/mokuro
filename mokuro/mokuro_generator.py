@@ -4,6 +4,7 @@ from loguru import logger
 from tqdm import tqdm
 
 from mokuro import __version__
+from mokuro.fast_ocr import MODEL as FAST_MODEL
 from mokuro.manga_page_ocr import MangaPageOcr
 from mokuro.utils import dump_json, load_json
 from mokuro.volume import Volume
@@ -16,6 +17,7 @@ class MokuroGenerator:
         self.pretrained_model_name_or_path = pretrained_model_name_or_path
         self.force_cpu = force_cpu
         self.disable_ocr = disable_ocr
+        self.fast = kwargs.get("fast", False)
         self.kwargs = kwargs
         self.mpocr = None
 
@@ -31,7 +33,7 @@ class MokuroGenerator:
     def process_volume(self, volume: Volume, ignore_errors=False, no_cache=False):
         volume.path_ocr_cache.mkdir(parents=True, exist_ok=True)
 
-        if volume.mokuro_data is not None:
+        if not no_cache and volume.mokuro_data is not None:
             for page in volume.mokuro_data["pages"]:
                 json_path = (volume.path_ocr_cache / page["img_path"]).with_suffix(".json")
                 if json_path.is_file():
@@ -42,22 +44,33 @@ class MokuroGenerator:
                 dump_json(page, json_path)
 
         img_paths = volume.get_img_paths()
+        warned_about_model = False
 
         for img_path_rel in tqdm(img_paths.values(), desc="Processing pages..."):
             try:
                 json_path = (volume.path_ocr_cache / img_path_rel).with_suffix(".json")
 
-                try:
-                    load_json(json_path)
-                    already_processed = True
-                except (FileNotFoundError, JSONDecodeError, UnicodeDecodeError):
-                    already_processed = False
+                if not no_cache:
+                    try:
+                        cached = load_json(json_path)
+                    except (FileNotFoundError, JSONDecodeError, UnicodeDecodeError):
+                        pass
+                    else:
+                        # As with --pretrained_model_name_or_path, preserve
+                        # cached pages (including hand edits) unless --no_cache.
+                        is_fast_page = cached.get("ocr_model") == FAST_MODEL
+                        if not self.disable_ocr and not warned_about_model and is_fast_page != self.fast:
+                            logger.warning(
+                                "Reusing cached pages from a different OCR model. "
+                                "Use --no_cache to replace existing recognition results."
+                            )
+                            warned_about_model = True
+                        continue
 
-                if no_cache or not already_processed:
-                    self.init_models()
-                    result = self.mpocr(volume.path_in / img_path_rel)
-                    json_path.parent.mkdir(parents=True, exist_ok=True)
-                    dump_json(result, json_path)
+                self.init_models()
+                result = self.mpocr(volume.path_in / img_path_rel)
+                json_path.parent.mkdir(parents=True, exist_ok=True)
+                dump_json(result, json_path)
             except Exception as e:
                 if ignore_errors:
                     logger.error(e)
