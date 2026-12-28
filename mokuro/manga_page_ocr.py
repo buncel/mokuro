@@ -63,12 +63,15 @@ class MangaPageOcr:
                     # ONNX session creation can reset the detector's
                     # flush-to-zero setting, making its convolutions very slow.
                     torch.set_flush_denormal(True)
-                    self.text_detector.net.to(memory_format=torch.channels_last)
             else:
                 from manga_ocr import MangaOcr
 
                 logger.info(f"Manga OCR batch size: {self.batch_size}")
                 self.mocr = MangaOcr(pretrained_model_name_or_path, force_cpu)
+
+            if device == "cpu":
+                # Both recognizers use the same convolutional page detector.
+                self.text_detector.net.to(memory_format=torch.channels_last)
 
     def __call__(self, img_path):
         img = imread(img_path)
