@@ -137,6 +137,26 @@ protect manual corrections. To deliberately replace them with fresh
 predictions, add `--no_cache`. Pages recognized with `--fast` include the
 model ID in `ocr_model`.
 
+### Experimental CPU detector
+
+With the fast dependencies installed, try the new detector on a fresh volume.
+
+```bash
+python -m pip install 'onnx>=1.16'
+mokuro /path/to/volume --fast --force_cpu --region_masks
+```
+
+This keeps the full 1024 px detector input and computes a segmentation mask
+only where grouping or splitting needs it. The first run splits the verified
+ONNX export into two cached models, taking about four seconds and 95 MB of
+additional disk space on the test machine. If setup fails, Mokuro falls back
+to the original detector.
+
+On the six bundled pages, detection and grouping averaged 0.67–0.73 s per page.
+The whole command took 1.84 s per page at the median. All text and geometry
+matched the previous fast mode on these pages. Some runs took longer, so
+this option stays off by default. See the [paired measurements](benchmarks/cpu/README.md#region-masks).
+
 ### Comparing two checkouts
 
 Use the same Python environment and locally cached model weights for both
@@ -207,6 +227,7 @@ titles, small lettering and lines that extend past their detection boxes.
 ```
 --pretrained_model_name_or_path: Name or path of the manga-ocr model.
 --fast: Use optional CPU recognition with different model weights and text output.
+--region_masks: Compute masks on demand with the 1024 px fast CPU detector.
 --batch_size: Maximum text crops per OCR batch. Set to 1 for single-crop recognition.
 --force_cpu: Force the use of CPU even if CUDA is available.
 --disable_confirmation: Disable confirmation prompt. If False, the user will be prompted to confirm the list of volumes to be processed.

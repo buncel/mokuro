@@ -6,7 +6,9 @@ from mokuro import __version__
 from mokuro.utils import imread
 
 
-def validate_options(batch_size, fast, disable_ocr, pretrained_model_name_or_path):
+def validate_options(batch_size, fast, disable_ocr, pretrained_model_name_or_path, region_masks=False):
+    if region_masks and not fast:
+        raise ValueError("--region_masks requires --fast")
     if batch_size is not None and (type(batch_size) is not int or batch_size < 1):
         raise ValueError("batch_size must be a positive integer")
     if fast and (disable_ocr or pretrained_model_name_or_path != "kha-white/manga-ocr-base"):
@@ -34,9 +36,9 @@ def _device(force_cpu, fast):
     return "mps" if torch.backends.mps.is_available() else "cpu"
 
 
-def _onnx_detector():
+def _onnx_detector(region_masks=False):
     from mokuro.cache import cache
-    from mokuro.onnx_detector import OnnxPageDetector
+    from mokuro.onnx_detector import OnnxPageDetector, load_detector
 
     try:
         path = cache.comic_text_detector_onnx
@@ -46,7 +48,7 @@ def _onnx_detector():
             raise
         logger.warning(f"Could not load ONNX weights ({exc}). Using the cached PyTorch detector.")
         return None
-    return OnnxPageDetector(path)
+    return load_detector(path) if region_masks else OnnxPageDetector(path)
 
 
 class MangaPageOcr:
@@ -62,8 +64,9 @@ class MangaPageOcr:
         disable_ocr=False,
         batch_size=None,
         fast=False,
+        region_masks=False,
     ):
-        validate_options(batch_size, fast, disable_ocr, pretrained_model_name_or_path)
+        validate_options(batch_size, fast, disable_ocr, pretrained_model_name_or_path, region_masks)
         self.fast = fast
         self.batch_size = batch_size
         self.text_height = text_height
@@ -85,7 +88,10 @@ class MangaPageOcr:
             check_dependencies()
             # Initialize the detector first. ONNX Runtime applies its
             # denormal setting only when the first session is created.
-            self.text_detector = _onnx_detector() if device == "cpu" and detector_input_size == 1024 else None
+            use_onnx = device == "cpu" and detector_input_size == 1024
+            if region_masks and not use_onnx:
+                logger.warning("Ignoring --region_masks. It requires CPU detection and a detector input size of 1024.")
+            self.text_detector = _onnx_detector(region_masks) if use_onnx else None
             parallel = device == "cpu" and self.batch_size > 1 and (os.cpu_count() or 1) >= 4
             self.mocr = load_fast_ocr(parallel=parallel)
             if self.text_detector is not None:

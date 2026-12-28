@@ -3,3 +3,5 @@
 manga-ocr-nar-small[cpu] @ git+https://github.com/muscgab/manga-ocr-nar.git@971b283335bd395913d47f9657cf7061b1248309
 huggingface-hub>=0.20
 jaconv
+
+# Optional one-time export for --region_masks: python -m pip install 'onnx>=1.16'

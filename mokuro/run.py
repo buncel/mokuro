@@ -27,6 +27,7 @@ def run(
     version: bool = False,
     batch_size: int | None = None,
     fast: bool = False,
+    region_masks: bool = False,
 ):
     """
     Process manga volumes with mokuro.
@@ -45,6 +46,7 @@ def run(
         as_one_file: Applies only to legacy HTML. If False, generate separate CSS and JS files instead of embedding them in the HTML file.
         version: Print the version of mokuro and exit.
         fast: Use the optional distilled CPU recognizer. This changes OCR results.
+        region_masks: Try computing segmentation masks on demand with the 1024 px fast CPU detector.
         batch_size: Maximum number of text crops to recognize together. Use 1 for single-crop OCR.
     """
 
@@ -52,7 +54,7 @@ def run(
         print(f"{__version__}")
         return
 
-    validate_options(batch_size, fast, disable_ocr, pretrained_model_name_or_path)
+    validate_options(batch_size, fast, disable_ocr, pretrained_model_name_or_path, region_masks)
 
     if disable_ocr:
         logger.info("Running with OCR disabled")
@@ -128,6 +130,7 @@ def run(
         disable_ocr=disable_ocr,
         batch_size=batch_size,
         fast=fast,
+        region_masks=region_masks,
     )
 
     with TemporaryDirectory() as tmp_dir:

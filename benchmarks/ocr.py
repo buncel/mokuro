@@ -52,7 +52,10 @@ def main():
     modes.add_argument("--fast", action="store_true", help="Compare the optional CPU recognizer with the original")
     modes.add_argument("--both-fast", action="store_true", help="Use --fast on both checkouts and require equal output")
     modes.add_argument("--model", help="Hugging Face model ID or absolute path to the model")
+    parser.add_argument("--region-masks", action="store_true", help="Use region masks on the fast candidate only")
     args = parser.parse_args()
+    if args.region_masks and not (args.both_fast or args.fast):
+        parser.error("--region-masks requires --both-fast or --fast")
     if args.runs < 1:
         parser.error("--runs must be positive")
     options = ["--force_cpu"] if args.force_cpu else []
@@ -71,6 +74,8 @@ def main():
                 volume = Path(work) / "volume"
                 shutil.copytree(args.volume, volume)
                 flags = options + (["--fast"] if args.fast and name == "candidate" else [])
+                if name == "candidate" and args.region_masks:
+                    flags.append("--region_masks")
                 for mode in timings:
                     elapsed, pages = measure(checkouts[name], volume, flags, cached=mode == "cached")
                     print(f"{name} {mode} run {run + 1}: {elapsed:.3f}s", flush=True)

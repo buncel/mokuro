@@ -193,11 +193,13 @@ def test_cpu_fast_initializes_detector_before_recognizer(monkeypatch, cpus, batc
 
     calls = []
     monkeypatch.setattr("mokuro.fast_ocr.check_dependencies", lambda: None)
-    monkeypatch.setattr("mokuro.manga_page_ocr._onnx_detector", lambda: calls.append("detector") or object())
+    monkeypatch.setattr(
+        "mokuro.manga_page_ocr._onnx_detector", lambda regions: calls.append(("detector", regions)) or object()
+    )
     monkeypatch.setattr("os.cpu_count", lambda: cpus)
     monkeypatch.setattr("mokuro.fast_ocr.load_fast_ocr", lambda **kw: calls.append(kw) or object())
     MangaPageOcr(fast=True, force_cpu=True, batch_size=batch)
-    assert calls == ["detector", {"parallel": parallel}]
+    assert calls == [("detector", False), {"parallel": parallel}]
 
 
 def test_parallel_recognizer_isolates_inputs_and_preserves_order():

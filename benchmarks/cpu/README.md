@@ -34,6 +34,87 @@ were cached for both. Each fresh run started without page results.
 python benchmarks/ocr.py /path/to/3e8dfece --force-cpu --both-fast --runs 5
 ```
 
+## Region masks
+
+Use `--fast --force_cpu --region_masks` to opt in. The default fast mode
+continues to use the original detector.
+
+The original CPU export computes three outputs on every page. Mokuro needs
+the text boxes and line probabilities immediately. It consults the
+segmentation mask only for unassigned lines, boxes without lines and long
+lines that need splitting.
+
+The new path separates the mask head at four shared feature maps. The
+detector still sees the entire padded 1024 px page. When grouping asks for
+a mask slice, Mokuro evaluates the head on the corresponding features with
+64 extra pixels of context on each available side. It converts the output
+to the original page coordinate system before testing the mask score.
+Near the acceptance threshold it repeats the decision with a full mask.
+When many requests accumulate, it switches to a single full mask for the
+remaining queries. Long lines use two overlapping sections joined before
+resizing and refinement, unless a full mask is already available.
+
+The first run splits the checksum-verified export in the local model cache.
+The new files take about 95 MB together. No additional weights are fetched.
+For a direct comparison, use the same Python environment for both revisions.
+
+```bash
+python -m pip install 'onnx>=1.16'
+python -m benchmarks.cpu.detectors regions --check-crops
+python benchmarks/ocr.py /path/to/aafa54f0 --force-cpu --both-fast --region-masks --runs 5
+```
+
+On a shared nine-vCPU Xeon Platinum 8573C, two runs of warmed detection and
+grouping gave these per-page times in seconds on the six JPEG pages.
+
+| Run | Original mean | Region mean | Original median | Region median |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1.521 | 0.725 | 1.379 | 0.679 |
+| 2 | 1.292 | 0.674 | 1.256 | 0.657 |
+
+With the test suite running concurrently, the means rose to 2.082 s and
+1.292 s respectively. The detector benchmark excludes
+image decoding, long-line splitting, recognition and export. The optional
+`--check-crops` pass compares the size, order and pixels of every crop
+after long-line splitting outside the timed section. Add
+`--volume /path/to/images` to try it on another volume. The CLI
+benchmark includes all of these and checks page output against the
+previous version in fresh processes.
+
+Five alternating pairs with the model files already cached gave these
+fresh OCR times in seconds on the bundled JPEG pages.
+
+| Pair | Original ONNX detector | Region masks |
+| --- | ---: | ---: |
+| 1 | 15.768 | 12.529 |
+| 2 | 12.414 | 11.022 |
+| 3 | 10.656 | 10.959 |
+| 4 | 11.390 | 11.634 |
+| 5 | 11.352 | 10.060 |
+| Median | 11.390 | 11.022 |
+
+The median fell from 1.90 to 1.84 s per page, with two slower pairs.
+Running three volumes in a single process (18 files total) gave mixed
+results as well. The original took 39.877 s and region masks took 30.349 s.
+In reverse order, region masks took 34.622 s and the original took 29.534 s.
+Recognition overlaps detection, so the stage timings cannot be added.
+The one-second target for the entire CLI remains open.
+
+The three volumes contain the same six pages in JPEG, WebP and AVIF.
+For each format, all 125 lines, coordinates and other page data matched
+the previous fast mode, as did the HTML bytes. All 126 JPEG crops were
+pixel-identical, including both halves of a split line. Eight more layouts
+derived from those pages yielded 149 pixel-identical crops. These comparisons
+test for regressions on a small sample. They do not measure accuracy
+against independently transcribed manga.
+
+Trimming even 128 pixels from the padded input changed coordinates on one
+page, so the input size stayed fixed. An earlier prototype always generated
+one dense mask when splitting long lines and took 13.856 s at the median
+against 11.344 s for the baseline. The final implementation splits that
+work into overlapping sections and disables ONNX Runtime memory pattern
+caching for the variable-size mask head.
+
 ## What else we measured
 
 These are exploratory measurements on a shared nine-vCPU Xeon Platinum 8573C.
@@ -90,7 +171,7 @@ python -m benchmarks.cpu.detectors bf16
 Add `--volume /path/to/images` to test another folder. Each command warms
 both detectors, alternates their order, and reports geometry differences
 with a nonzero exit code. This checks block and line coordinates, font size
-and orientation. It does not check the mask used when splitting long lines.
+and orientation. Add `--check-crops` to verify the resulting OCR inputs too.
 
 The `prune` experiment removes the second probability map, which is unused by
 the line finder. The `shuffle` experiment also rewrites stride-two transposed

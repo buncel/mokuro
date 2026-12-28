@@ -10,8 +10,10 @@ from time import perf_counter
 import cv2
 import numpy as np
 
+from mokuro import MangaPageOcr
 from mokuro.cache import cache
-from mokuro.onnx_detector import OnnxPageDetector
+from mokuro.onnx_detector import OnnxPageDetector, RegionPageDetector
+from mokuro.region_mask import split_detector
 from mokuro.utils import imread
 
 SAMPLE = Path(__file__).resolve().parents[2] / "tests/data/input/test0/vol1"
@@ -133,10 +135,36 @@ def measure(detector, image, times):
     return [(list(b.xyxy), b.font_size, b.vertical, b.lines_array().tolist()) for b in blocks]
 
 
+class CropReader(MangaPageOcr):
+    """Run the actual page preparation path without loading a recognizer."""
+
+    def __init__(self, detector):
+        super().__init__(disable_ocr=True)
+        self.disable_ocr = False
+        self.text_detector = detector
+
+    def _recognize(self, crops):
+        self.crops = [(crop.mode, crop.size, crop.tobytes()) for crop in crops]
+        return [""] * len(crops)
+
+
+def check_crops(pages, original, candidate):
+    # Keep this second pass outside detector timings. In particular, long
+    # lines may trigger mask refinement and split into multiple images.
+    before, after = CropReader(original), CropReader(candidate)
+    count = 0
+    for path in pages:
+        if before(path) != after(path) or before.crops != after.crops:
+            raise SystemExit(f"Page data or OCR crops differed on {path}")
+        count += len(before.crops)
+    print(f"Identical page geometry and {count} pixel-identical OCR crops across {len(pages)} pages")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("engine", choices=["prune", "shuffle", "openvino", "bf16", "opencv"])
+    parser.add_argument("engine", choices=["regions", "prune", "shuffle", "openvino", "bf16", "opencv"])
     parser.add_argument("--volume", type=Path, default=SAMPLE)
+    parser.add_argument("--check-crops", action="store_true", help="Also compare every crop after long-line splitting")
     args = parser.parse_args()
     pages = sorted(p for p in args.volume.rglob("*") if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".avif"})
     if not pages:
@@ -144,7 +172,11 @@ def main():
     with TemporaryDirectory() as folder:
         source = cache.comic_text_detector_onnx
         original = OnnxPageDetector(source)
-        if args.engine in {"prune", "shuffle"}:
+        if args.engine == "regions":
+            # Fail loudly here if the split failed. The CLI can fall back to
+            # the original graph, which would invalidate this comparison.
+            candidate = RegionPageDetector(*split_detector(source))
+        elif args.engine in {"prune", "shuffle"}:
             path = Path(folder) / "modified.onnx"
             rewrite(source, path, args.engine == "shuffle")
             candidate = OnnxPageDetector(path)
@@ -162,10 +194,12 @@ def main():
             if a != b:
                 different.append(str(page))
         for key, times in timings.items():
-            print(f"{key} median {median(times):.3f}s per page")
+            print(f"{key} mean {sum(times) / len(times):.3f}s, median {median(times):.3f}s per page")
         print(f"Geometry differed on {len(different)}/{len(pages)} pages")
         if different:
             raise SystemExit("\n".join(different))
+        if args.check_crops:
+            check_crops(pages, original, candidate)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import os
 import cv2
 import numpy as np
 import pyclipper
+from loguru import logger
 from shapely.geometry import Polygon
 
 from comic_text_detector.utils.imgproc_utils import letterbox
@@ -78,22 +79,62 @@ class OnnxPageDetector:
     device = "cpu"
 
     def __init__(self, path):
+        self.session = self._session(path)
+
+    @staticmethod
+    def _session(path, *, dynamic=False):
         import onnxruntime as ort
 
         options = ort.SessionOptions()
         options.intra_op_num_threads = min(3, os.cpu_count() or 1)
         options.inter_op_num_threads = 1
+        # The mask requests vary in shape. Avoid keeping a separate
+        # allocation plan for every region size in a large collection.
+        options.enable_mem_pattern = not dynamic
         options.add_session_config_entry("session.set_denormal_as_zero", "1")
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        self.session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+        return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+
+    def _predict(self, pixels, shape, dw, dh):
+        boxes, mask, maps = self.session.run(["blk", "seg", "det"], {"images": pixels})
+        return boxes, (mask[0, 0] * 255).astype(np.uint8), maps
 
     def detect(self, img):
         page, _, (dw, dh) = letterbox(img, (1024, 1024))
         # preprocess_img reverses the channels twice on the original torch path.
         pixels = np.ascontiguousarray(page.transpose(2, 0, 1)[None], dtype=np.float32)
         pixels /= 255
-        boxes, mask, maps = self.session.run(["blk", "seg", "det"], {"images": pixels})
+        boxes, mask, maps = self._predict(pixels, img.shape, dw, dh)
         scale = (img.shape[1] / (1024 - dw), img.shape[0] / (1024 - dh))
         boxes = _text_boxes(boxes[0], scale)
         lines = np.asarray(list(_text_lines(maps[0, 0])))
-        return page_regions(img, boxes, lines, (mask[0, 0] * 255).astype(np.uint8), scale, dw, dh)
+        return page_regions(img, boxes, lines, mask, scale, dw, dh)
+
+
+class RegionPageDetector(OnnxPageDetector):
+    def __init__(self, body, head):
+        super().__init__(body)
+        self.mask_session = self._session(head, dynamic=True)
+
+    def _predict(self, pixels, shape, dw, dh):
+        from mokuro.region_mask import RegionMask
+
+        boxes, maps, *features = self.session.run(None, {"images": pixels})
+        return boxes, RegionMask(self.mask_session, features, shape, dw, dh), maps
+
+
+def load_detector(path):
+    from mokuro.region_mask import split_detector
+
+    try:
+        detector = RegionPageDetector(*split_detector(path))
+    except ImportError:
+        logger.warning("Using the original ONNX detector. Install onnx>=1.16 to prepare region masks.")
+    except Exception as exc:  # noqa: BLE001 - optional ONNX and runtime errors differ across versions.
+        # A read-only cache, an incompatible exporter, or a damaged derived
+        # model should not prevent use of the original verified export.
+        logger.warning(f"Using the original ONNX detector because region setup failed ({exc})")
+    else:
+        logger.info("Using the 1024 px CPU detector with on-demand region masks")
+        return detector
+    return OnnxPageDetector(path)
