@@ -34,6 +34,79 @@ were cached for both. Each fresh run started without page results.
 python benchmarks/ocr.py /path/to/3e8dfece --force-cpu --both-fast --runs 5
 ```
 
+## Parallel recognition
+
+The current CPU path uses a shared pool of up to four recognition workers.
+Each worker resizes one grayscale crop and creates all three model channels
+using a table of float32 normalization values. Each crop has its own inputs.
+Workers can finish in any order. The caller collects their predictions in
+crop order before joining long lines.
+
+The optional ONNX export moves twelve splits out of the encoder. It divides
+the constant matrices by output column, along with their per-channel scales
+and zero points. This avoids copying large intermediate arrays on every crop.
+It retains all input features, the original attention calculation and the
+324-patch budget. Only the pinned exports can be converted. The first
+conversion took about 0.9 s and created a 31 MB cache file on the test host.
+
+With region masks on at least eight logical CPUs, up to six pages can share
+the detector and recognition pool. Each page uses one detector thread.
+The CLI also defaults OpenCV to a single thread for this mode, respecting
+`OPENCV_FOR_THREADS_NUM`. A batch size below four keeps the smaller pipeline.
+
+### Complete command
+
+Each timing includes startup, image decoding, detection, OCR, writing page
+JSON and exporting both the .mokuro and HTML files. Models and converted
+graphs were present before timing. Each fresh process used `--no_cache`,
+`--fast --force_cpu --region_masks` and the default batch size. The host
+had nine shared Xeon Platinum 8573C vCPUs and ONNX Runtime 1.32.0.
+
+| Input and revision | Elapsed seconds | Median seconds per page |
+| --- | --- | ---: |
+| Six JPEGs, previous fast mode (`c3fc7638`) | 9.005, 10.755, 11.229 | 1.79 |
+| Six JPEGs, current | 7.816, 7.603, 6.499, 7.247 | 1.24 |
+| 18 files, previous fast mode (`c3fc7638`) | 21.395, 26.301, 34.701 | 1.46 |
+| 18 files, current | 16.790, 16.095, 17.370, 17.745, 17.021 | 0.95 |
+
+The 18-file case was a single volume containing JPEG, WebP and AVIF
+versions of the same six pages. Peak resident memory for the new version
+ranged from 2,536 to 2,982 MiB on that volume, compared with about 1 GiB
+before. Median total CPU time went from 82.9 to 100.0 CPU seconds. Running more
+work concurrently saved wall time at the cost of more CPU time and RAM.
+The table includes the repeats after the progress display change. Results
+vary with CPU load, page layout and text density.
+
+All 125 lines per format, coordinates and other page data matched the
+previous fast mode. This checks regressions on six distinct pages. It
+does not establish the accuracy of the original readings.
+
+### Reproducing the checks
+
+Run these commands from the fork root with the fast dependencies installed.
+Use a checkout of `c3fc7638` with its detector submodule for the baseline.
+
+```bash
+python -m pip install 'onnx>=1.16'
+python -m benchmarks.cpu.recognition
+python benchmarks/ocr.py /path/to/c3fc7638 --both-region-masks --force-cpu --runs 3
+volume=$(mktemp -d)
+for format in test0 test1_webp test4_avif; do
+    cp -R "tests/data/input/$format/vol1" "$volume/$format"
+done
+python benchmarks/ocr.py /path/to/c3fc7638 --both-region-masks --force-cpu --runs 3 --volume "$volume"
+```
+
+The recognition check compares all five model inputs and the 65 output IDs
+for every crop, including positions after the first end-of-text token. All
+126 crop inputs and 8,190 IDs matched. Eight additional layouts derived from
+these pages also matched on 149 crops and 9,685 IDs. Median preprocessing
+time over five trials on the original crops fell from 0.391 to 0.110 s.
+A fused attention experiment changed two readings on these crops, so
+the current path keeps the original attention operations.
+Splitting the feed-forward layer into smaller groups of image patches also
+took longer in a separate trial.
+
 ## Region masks
 
 Use `--fast --force_cpu --region_masks` to opt in. The default fast mode
@@ -81,8 +154,9 @@ after long-line splitting outside the timed section. Add
 benchmark includes all of these and checks page output against the
 previous version in fresh processes.
 
-Five alternating pairs with the model files already cached gave these
-fresh OCR times in seconds on the bundled JPEG pages.
+Before the parallel recognition changes, five alternating pairs with the
+model files already cached gave these fresh OCR times in seconds on the
+bundled JPEG pages.
 
 | Pair | Original ONNX detector | Region masks |
 | --- | ---: | ---: |
@@ -98,7 +172,8 @@ Running three volumes in a single process (18 files total) gave mixed
 results as well. The original took 39.877 s and region masks took 30.349 s.
 In reverse order, region masks took 34.622 s and the original took 29.534 s.
 Recognition overlaps detection, so the stage timings cannot be added.
-The one-second target for the entire CLI remains open.
+The [newer measurements](#parallel-recognition) include the additional
+recognition and scheduling changes.
 
 The three volumes contain the same six pages in JPEG, WebP and AVIF.
 For each format, all 125 lines, coordinates and other page data matched

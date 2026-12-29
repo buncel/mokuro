@@ -194,7 +194,8 @@ def test_cpu_fast_initializes_detector_before_recognizer(monkeypatch, cpus, batc
     calls = []
     monkeypatch.setattr("mokuro.fast_ocr.check_dependencies", lambda: None)
     monkeypatch.setattr(
-        "mokuro.manga_page_ocr._onnx_detector", lambda regions: calls.append(("detector", regions)) or object()
+        "mokuro.manga_page_ocr._onnx_detector",
+        lambda regions, **kwargs: calls.append(("detector", regions)) or object(),
     )
     monkeypatch.setattr("os.cpu_count", lambda: cpus)
     monkeypatch.setattr("mokuro.fast_ocr.load_fast_ocr", lambda **kw: calls.append(kw) or object())
@@ -202,38 +203,119 @@ def test_cpu_fast_initializes_detector_before_recognizer(monkeypatch, cpus, batc
     assert calls == [("detector", False), {"parallel": parallel}]
 
 
-def test_parallel_recognizer_isolates_inputs_and_preserves_order():
+def test_parallel_recognizer_isolates_inputs_and_preserves_order(monkeypatch):
     barrier = Barrier(2, timeout=5)
 
-    class Reader:
-        def __init__(self):
-            self.backend = SimpleNamespace(sess=object(), buf=[])
+    def predict(_, data):
+        barrier.wait()
+        return [np.full(65, data[0])]
 
-        def __call__(self, images):
-            self.backend.buf[:] = images
-            barrier.wait()
-            return self.backend.buf.copy()
-
-    reader = Reader()
-    ocr = _ParallelOCR(reader, [])
-    assert ocr.worker.backend.sess is reader.backend.sess
-    assert ocr.worker.backend.buf is not reader.backend.buf
-    for batch in [[4, 3, 1], [1, 2, 4, 3]]:
-        assert ocr(batch) == batch
+    monkeypatch.setattr("mokuro.fast_ocr._grayscale_inputs", lambda image, table: [image])
+    vocab = SimpleNamespace(decode=lambda rows: [row[0] for row in rows])
+    reader = _ParallelOCR(SimpleNamespace(run=predict), vocab, 2, None)
+    for batch in [[4, 3], [1, 2, 4, 3]]:
+        assert reader(batch) == batch
 
 
-def test_parallel_recognizer_propagates_errors_and_recovers():
-    class Reader:
-        def __init__(self):
-            self.backend = SimpleNamespace(buf=[])
+def test_parallel_recognizer_propagates_errors_and_recovers(monkeypatch):
+    def predict(_, data):
+        if data is None:
+            raise ValueError("invalid crop")
+        return [np.full(65, data)]
 
-        def __call__(self, images):
-            if None in images:
-                raise ValueError("invalid crop")
-            return images
-
-    ocr = _ParallelOCR(Reader(), [])
+    monkeypatch.setattr("mokuro.fast_ocr._grayscale_inputs", lambda image, table: image)
+    vocab = SimpleNamespace(decode=lambda rows: [row[0] for row in rows])
+    reader = _ParallelOCR(SimpleNamespace(run=predict), vocab, 2, None)
     with pytest.raises(ValueError, match="invalid crop"):
-        ocr([None, 1])
-    assert ocr([2]) == [2]
-    assert ocr([3, 4]) == [3, 4]
+        reader([None, 1])
+    assert reader([2]) == [2]
+    assert reader([3, 4]) == [3, 4]
+
+
+@pytest.mark.parametrize("shape", [(64, 64), (7, 89), (91, 13), (64, 512), (1, 1), (1024, 64)])
+def test_fast_grayscale_matches_original_patches(shape):
+    from PIL import Image
+
+    from mokuro.fast_ocr import _grayscale_inputs, _normalization_table
+
+    backend = pytest.importorskip("manga_ocr_nar_small.preprocess")
+    pixels = np.random.default_rng(42).integers(256, size=shape, dtype=np.uint8)
+    image = Image.fromarray(pixels)
+    expected = backend.empty_inputs()
+    backend.preprocess(image.convert("RGB"), expected)
+    count = int(expected["H"][0] * expected["W"][0])
+    actual = _grayscale_inputs(image, _normalization_table())
+    assert actual.keys() == {"P", "R", "C", "H", "W"}
+    for key, array in actual.items():
+        np.testing.assert_array_equal(array, expected[key][:count], strict=True)
+
+
+def test_concurrent_pages_use_ready_crops_and_preserve_order(tmp_path, monkeypatch):
+    volume = make_volume(tmp_path, 8)
+    volume.path_ocr_cache.mkdir(parents=True)
+    (volume.path_ocr_cache / "1.json").write_text('{"label":"manual"}', encoding="utf-8")
+    barrier = Barrier(6, timeout=5)
+    released = Event()
+
+    def process(path):
+        if path.stem in ("0", "2", "3", "4", "5", "6"):
+            barrier.wait()
+        if path.stem == "0":
+            # The next page must be allowed to start before this slow one finishes.
+            assert released.wait(timeout=5)
+        if path.stem == "7":
+            released.set()
+        return {"label": path.stem, "blocks": [], "ocr_model": MODEL}
+
+    reader = reader_for(Mock(), monkeypatch, cpus=8)
+    reader.text_detector.parallel_pages = True
+    reader.side_effect = process
+    MokuroGenerator(fast=True, region_masks=True).process_volume(volume)
+    pages = json.loads(volume.path_mokuro.read_text(encoding="utf-8"))["pages"]
+    assert [p["label"] for p in pages] == ["0", "manual", "2", "3", "4", "5", "6", "7"]
+    assert reader.call_count == 7
+    reader.prepare_page.assert_not_called()
+
+
+def test_progress_counts_only_saved_or_reused_pages(tmp_path, monkeypatch):
+    volume = make_volume(tmp_path, 5)
+    volume.path_ocr_cache.mkdir(parents=True)
+    (volume.path_ocr_cache / "0.json").write_text('{"label":"manual"}', encoding="utf-8")
+    reader = reader_for(Mock(), monkeypatch, cpus=8)
+    reader.text_detector.parallel_pages = True
+    reader.return_value = {"blocks": [], "ocr_model": MODEL}
+    count = 0
+
+    def update(n=1):
+        nonlocal count
+        count += n
+        assert count <= len(list(volume.path_ocr_cache.glob("*.json")))
+
+    with patch("mokuro.mokuro_generator.tqdm") as bar:
+        bar.return_value.__enter__.return_value.update.side_effect = update
+        MokuroGenerator(fast=True, region_masks=True).process_volume(volume)
+    assert count == 5
+
+
+@pytest.mark.parametrize("ignore", [True, False])
+def test_concurrent_page_error(tmp_path, monkeypatch, ignore):
+    volume = make_volume(tmp_path, 5)
+
+    def process(path):
+        if path.stem == "2":
+            raise ValueError("bad crop")
+        return {"blocks": [], "ocr_model": MODEL}
+
+    reader = reader_for(Mock(), monkeypatch, cpus=8)
+    reader.text_detector.parallel_pages = True
+    reader.side_effect = process
+    generator = MokuroGenerator(fast=True, region_masks=True)
+    if ignore:
+        generator.process_volume(volume, ignore_errors=True)
+        pages = json.loads(volume.path_mokuro.read_text(encoding="utf-8"))["pages"]
+        assert [p["img_path"] for p in pages] == ["0.jpg", "1.jpg", "3.jpg", "4.jpg"]
+    else:
+        with pytest.raises(ValueError, match="bad crop"):
+            generator.process_volume(volume)
+        assert not volume.path_mokuro.exists()
+    assert not (volume.path_ocr_cache / "2.json").exists()

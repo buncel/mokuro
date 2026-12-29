@@ -19,28 +19,82 @@ def check_dependencies():
             raise ImportError(f"Missing {package}. Install --fast with pip install -r requirements-fast.txt")
 
 
+def _grayscale_inputs(image, table):
+    """Pack only valid patches, with the pinned backend's RGB channel order."""
+    import cv2
+    import numpy as np
+    from manga_ocr_nar_small.preprocess import PATCH, resized_size
+    from PIL import Image
+
+    _, h, w, width, height = resized_size(image.height, image.width)
+    pixels = np.asarray(image.resize((width, height), Image.Resampling.BICUBIC))
+    # The input is already grayscale. Keep the corner pixels twice as in
+    # the reference RGB implementation, including its median truncation.
+    border = np.concatenate((pixels[0], pixels[-1], pixels[:, 0], pixels[:, -1]))
+    canvas = np.full((h * PATCH, w * PATCH), int(np.median(border)), np.uint8)
+    canvas[:height, :width] = pixels
+    n = h * w
+    tiles = canvas.reshape(h, PATCH, w, PATCH).transpose(0, 2, 1, 3).reshape(n, PATCH * PATCH)
+    patches = np.empty((n, 3, PATCH * PATCH), np.float32)
+    for channel, values in enumerate(table):
+        patches[:, channel] = cv2.LUT(tiles, values)
+    indices = np.arange(n, dtype=np.int32)
+    return {
+        "P": patches.reshape(n, -1),
+        "R": indices // w,
+        "C": indices % w,
+        "H": np.array([h], dtype=np.int32),
+        "W": np.array([w], dtype=np.int32),
+    }
+
+
 class _ParallelOCR:
-    """Run two independent crop groups against one set of ONNX weights."""
+    """Share one stateless ONNX session and return each batch in crop order."""
 
-    def __init__(self, reader, scratch):
+    def __init__(self, session, vocab, workers, table):
         from concurrent.futures import ThreadPoolExecutor
-        from copy import copy
 
-        # The pinned CPU backend writes preprocessed images into backend.buf.
-        # Share the thread-safe InferenceSession and vocabulary, never that buffer.
-        self.reader = reader
-        self.worker = copy(reader)
-        self.worker.backend = copy(reader.backend)
-        self.worker.backend.buf = scratch
-        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.session = session
+        self.vocab = vocab
+        self.table = table
+        self.pool = ThreadPoolExecutor(max_workers=workers)
+
+    def _read(self, image):
+        inputs = _grayscale_inputs(image, self.table)
+        return self.session.run(None, inputs)[0].reshape(65).tolist()
 
     def __call__(self, images):
-        if not isinstance(images, (tuple, list)) or len(images) < 2:
-            return self.reader(images)
-        mid = len(images) // 2
-        first = self.pool.submit(self.worker, images[:mid])
-        last = self.reader(images[mid:])
-        return first.result() + last
+        return self.vocab.decode(self.pool.map(self._read, images))
+
+
+def _normalization_table():
+    import numpy as np
+    from manga_ocr_nar_small.preprocess import MEAN, STD
+
+    pixels = np.arange(256, dtype=np.float32)[None, :]
+    return (pixels / 255.0 - MEAN[:, None]) / STD[:, None]
+
+
+def _session(model):
+    import onnxruntime as ort
+
+    from mokuro.cache import cache
+    from mokuro.ocr_graph import optimized_graph
+
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    options.inter_op_num_threads = 1
+
+    def open_session(path):
+        return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+
+    try:
+        graph = optimized_graph(model, cache.root)
+        if graph != model:
+            return open_session(graph)
+    except Exception as exc:  # noqa: BLE001 - optional exporter, cache or runtime failure
+        logger.warning(f"Using the original OCR graph because the optimized graph was unavailable ({exc})")
+    return open_session(model)
 
 
 def load_fast_ocr(*, parallel=False):
@@ -60,19 +114,21 @@ def load_fast_ocr(*, parallel=False):
 
     root = download("config.json").parent
     download("nar_vocabulary_6817.json")
-    download(onnx_file(root))
+    model = download(onnx_file(root))
     if parallel:
-        from manga_ocr_nar_small.preprocess import empty_inputs
+        from manga_ocr_nar_small.vocab import Vocab
 
-        return _ParallelOCR(MangaOcrNarSmall(backend="onnx", model_dir=root, threads=1), empty_inputs())
+        vocab = Vocab(root / "nar_vocabulary_6817.json")
+        workers = min(4, max(2, (os.cpu_count() or 1) // 2))
+        return _ParallelOCR(_session(model), vocab, workers, _normalization_table())
     return MangaOcrNarSmall(backend="onnx", model_dir=root, threads=min(2, os.cpu_count() or 1))
 
 
 def recognize_fast(ocr, crops):
     import jaconv
 
-    # Mokuro supplies BGR crops. The NAR backend expects RGB images.
-    images = [crop.convert("L").convert("RGB") for crop in crops]
+    # Mokuro has always converted the crops to grayscale before recognition.
+    images = [crop.convert("L") for crop in crops]
     lines = []
     for line in ocr(images):
         # Keep the Japanese punctuation and character width conventions

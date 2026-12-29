@@ -1,5 +1,5 @@
 import os
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from functools import partial
 from json import JSONDecodeError
 
@@ -11,6 +11,8 @@ from mokuro.fast_ocr import MODEL as FAST_MODEL
 from mokuro.manga_page_ocr import MangaPageOcr
 from mokuro.utils import dump_json, load_json
 from mokuro.volume import Volume
+
+MAX_PAGE_WORKERS = 6
 
 
 class MokuroGenerator:
@@ -24,16 +26,20 @@ class MokuroGenerator:
         self.kwargs = kwargs
         self.mpocr = None
         self._overlap = False
+        self._page_workers = 1
 
-    def init_models(self):
+    def init_models(self, *, parallel_pages=False):
         if self.mpocr is None:
             self.mpocr = MangaPageOcr(
                 self.pretrained_model_name_or_path,
                 force_cpu=self.force_cpu,
                 disable_ocr=self.disable_ocr,
+                parallel_pages=parallel_pages,
                 **self.kwargs,
             )
             self._overlap = self.fast and self.mpocr.text_detector.device == "cpu" and (os.cpu_count() or 1) >= 4
+            if self._overlap and parallel_pages and getattr(self.mpocr.text_detector, "parallel_pages", False):
+                self._page_workers = MAX_PAGE_WORKERS
 
     def process_volume(self, volume: Volume, ignore_errors=False, no_cache=False):
         volume.path_ocr_cache.mkdir(parents=True, exist_ok=True)
@@ -48,19 +54,29 @@ class MokuroGenerator:
                 page.pop("img_path")
                 dump_json(page, json_path)
 
-        # Only one thread may use the recognizer and its scratch buffers.
-        # Prepare at most one page ahead and finish writing before export.
-        pending = None
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            for path, recognize in self._page_jobs(volume, ignore_errors, no_cache):
+        # The usual CPU path overlaps one page of detection with recognition.
+        # The region detector can run several whole pages concurrently, with
+        # one shared crop pool. Bound in-flight pages even on long volumes.
+        img_paths = volume.get_img_paths()
+        pending = set()
+        with (
+            tqdm(total=len(img_paths), desc="Processing pages...") as progress,
+            ThreadPoolExecutor(max_workers=MAX_PAGE_WORKERS) as pool,
+        ):
+            for path, recognize in self._page_jobs(volume, img_paths, progress, ignore_errors, no_cache):
                 if self._overlap:
-                    if pending is not None:
-                        pending.result()
-                    pending = pool.submit(self._save_page, path, recognize, ignore_errors)
+                    if len(pending) >= self._page_workers:
+                        done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                        for task in done:
+                            task.result()
+                        progress.update(len(done))
+                    pending.add(pool.submit(self._save_page, path, recognize, ignore_errors))
                 else:
                     self._save_page(path, recognize, ignore_errors)
-            if pending is not None:
-                pending.result()
+                    progress.update()
+            for task in as_completed(pending):
+                task.result()
+                progress.update()
 
         self.generate_mokuro_file(volume, ignore_errors=ignore_errors)
 
@@ -75,11 +91,16 @@ class MokuroGenerator:
                 raise
             logger.error(f"Could not process {path}: {exc}")
 
-    def _page_jobs(self, volume, ignore_errors, no_cache):
-        img_paths = volume.get_img_paths()
+    def _page_jobs(self, volume, img_paths, progress, ignore_errors, no_cache):
         warned_about_model = False
+        parallel_pages = (
+            self.kwargs.get("region_masks", False)
+            and (os.cpu_count() or 1) >= 8
+            and len(img_paths) >= 4
+            and (self.kwargs.get("batch_size") is None or self.kwargs["batch_size"] >= 4)
+        )
 
-        for img_path_rel in tqdm(img_paths.values(), desc="Processing pages..."):
+        for img_path_rel in img_paths.values():
             try:
                 json_path = (volume.path_ocr_cache / img_path_rel).with_suffix(".json")
 
@@ -98,15 +119,20 @@ class MokuroGenerator:
                                 "Use --no_cache to replace existing recognition results."
                             )
                             warned_about_model = True
+                        progress.update()
                         continue
 
-                self.init_models()
+                self.init_models(parallel_pages=parallel_pages)
                 img_path = volume.path_in / img_path_rel
-                recognize = self.mpocr.prepare_page(img_path) if self._overlap else partial(self.mpocr, img_path)
+                if self._overlap and self._page_workers == 1:
+                    recognize = self.mpocr.prepare_page(img_path)
+                else:
+                    recognize = partial(self.mpocr, img_path)
             except Exception as e:
                 if not ignore_errors:
                     raise
                 logger.error(f"Could not prepare {img_path_rel}: {e}")
+                progress.update()
                 continue
             yield json_path, recognize
 

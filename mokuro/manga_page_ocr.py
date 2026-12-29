@@ -36,7 +36,7 @@ def _device(force_cpu, fast):
     return "mps" if torch.backends.mps.is_available() else "cpu"
 
 
-def _onnx_detector(region_masks=False):
+def _onnx_detector(region_masks=False, *, parallel_pages=False):
     from mokuro.cache import cache
     from mokuro.onnx_detector import OnnxPageDetector, load_detector
 
@@ -48,7 +48,7 @@ def _onnx_detector(region_masks=False):
             raise
         logger.warning(f"Could not load ONNX weights ({exc}). Using the cached PyTorch detector.")
         return None
-    return load_detector(path) if region_masks else OnnxPageDetector(path)
+    return load_detector(path, parallel_pages=parallel_pages) if region_masks else OnnxPageDetector(path)
 
 
 class MangaPageOcr:
@@ -65,6 +65,7 @@ class MangaPageOcr:
         batch_size=None,
         fast=False,
         region_masks=False,
+        parallel_pages=False,
     ):
         validate_options(batch_size, fast, disable_ocr, pretrained_model_name_or_path, region_masks)
         self.fast = fast
@@ -80,7 +81,7 @@ class MangaPageOcr:
 
         device = _device(force_cpu, fast)
         if self.batch_size is None:
-            self.batch_size = {"cpu": 4, "cuda": 32, "mps": 8}[device]
+            self.batch_size = {"cpu": 16 if fast else 4, "cuda": 32, "mps": 8}[device]
         logger.info(f"Initializing text detector, using device {device}")
         if fast:
             from mokuro.fast_ocr import check_dependencies, load_fast_ocr
@@ -91,7 +92,7 @@ class MangaPageOcr:
             use_onnx = device == "cpu" and detector_input_size == 1024
             if region_masks and not use_onnx:
                 logger.warning("Ignoring --region_masks. It requires CPU detection and a detector input size of 1024.")
-            self.text_detector = _onnx_detector(region_masks) if use_onnx else None
+            self.text_detector = _onnx_detector(region_masks, parallel_pages=parallel_pages) if use_onnx else None
             parallel = device == "cpu" and self.batch_size > 1 and (os.cpu_count() or 1) >= 4
             self.mocr = load_fast_ocr(parallel=parallel)
             if self.text_detector is not None:

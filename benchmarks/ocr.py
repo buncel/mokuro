@@ -52,8 +52,14 @@ def main():
     modes.add_argument("--fast", action="store_true", help="Compare the optional CPU recognizer with the original")
     modes.add_argument("--both-fast", action="store_true", help="Use --fast on both checkouts and require equal output")
     modes.add_argument("--model", help="Hugging Face model ID or absolute path to the model")
-    parser.add_argument("--region-masks", action="store_true", help="Use region masks on the fast candidate only")
+    masks = parser.add_mutually_exclusive_group()
+    masks.add_argument("--region-masks", action="store_true", help="Use region masks on the fast candidate only")
+    masks.add_argument("--both-region-masks", action="store_true", help="Use --fast --region_masks on both checkouts")
     args = parser.parse_args()
+    if args.both_region_masks:
+        if args.fast or args.model:
+            parser.error("--both-region-masks cannot be combined with --fast or --model")
+        args.both_fast = True
     if args.region_masks and not (args.both_fast or args.fast):
         parser.error("--region-masks requires --both-fast or --fast")
     if args.runs < 1:
@@ -61,6 +67,8 @@ def main():
     options = ["--force_cpu"] if args.force_cpu else []
     if args.both_fast:
         options.append("--fast")
+    if args.both_region_masks:
+        options.append("--region_masks")
     if args.model:
         options.append(f"--pretrained_model_name_or_path={args.model}")
 

@@ -31,7 +31,9 @@ def test_region_detector_is_opt_in(enabled):
     ):
         selected, unused = (regions, original) if enabled else (original, regions)
         assert _onnx_detector(enabled) is selected.return_value
-        selected.assert_called_once_with(cache.comic_text_detector_onnx)
+        selected.assert_called_once_with(
+            cache.comic_text_detector_onnx, **({"parallel_pages": False} if enabled else {})
+        )
         unused.assert_not_called()
 
 

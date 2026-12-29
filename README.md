@@ -125,9 +125,15 @@ mokuro /path/to/volume --fast --force_cpu
 Omit `--force_cpu` for automatic detector device selection. On CPU at the
 default 1024 px detector size, fast mode runs both models in ONNX Runtime.
 On machines with at least four logical CPUs it detects the next page
-while recognizing the current page. Two crop groups share the same model
-weights and use separate input buffers. Use `--batch_size=1` to process
-one crop at a time. Other detector sizes and GPU detection use PyTorch.
+while recognizing the current page. Up to four workers share one OCR
+model and prepare grayscale crops independently. CPU fast mode submits
+up to 16 crops per batch by default. Use `--batch_size=1` to process one
+crop at a time. Other detector sizes and GPU detection use PyTorch.
+
+If `onnx` is installed, the parallel recognizer also caches an optimized
+copy of the pinned graph (about 31 MB on disk). It falls back to the
+original graph if the export is unavailable. The image size, patch budget
+and model weights stay the same.
 
 The first run downloads the recognizer and vocabulary. CPU fast mode also
 downloads a checksum-verified ONNX export of the detector (95 MB) once.
@@ -152,10 +158,19 @@ ONNX export into two cached models, taking about four seconds and 95 MB of
 additional disk space on the test machine. If setup fails, Mokuro falls back
 to the original detector.
 
-On the six bundled pages, detection and grouping averaged 0.67–0.73 s per page.
-The whole command took 1.84 s per page at the median. All text and geometry
-matched the previous fast mode on these pages. Some runs took longer, so
-this option stays off by default. See the [paired measurements](benchmarks/cpu/README.md#region-masks).
+On machines with at least eight logical CPUs, Mokuro can process up to six
+pages at once with this detector. The shared recognition workers can start
+as soon as any page is ready. This used about 3 GB of RAM in our longer
+test. Set `--batch_size=2` to keep the smaller one-page lookahead and
+limit recognition to two crops at once. Omit `--region_masks` to keep the
+original fast detector.
+
+On a shared nine-vCPU Xeon, the complete command took a median of **0.95 s
+per page** for one 18-file volume and **1.24 s per page** for six JPEGs.
+The larger test uses the same six pages in three formats. Model files were
+already prepared and each run did fresh OCR. The outputs matched the prior
+fast mode on those pages. See the [end-to-end measurements](benchmarks/cpu/README.md#parallel-recognition)
+for timing, memory use and accuracy checks.
 
 ### Comparing two checkouts
 
@@ -175,7 +190,8 @@ medians separately and fails if page data, text or geometry differ. With
 `--fast` it counts lines that differ from standard OCR and still checks the
 page order, coordinates and repeatability of each mode. To compare two
 versions of fast mode and require identical page data, use
-`--both-fast --force-cpu` instead.
+`--both-fast --force-cpu` instead. To enable the experimental detector
+and fast recognition in both checkouts, use `--both-region-masks --force-cpu`.
 
 On the six bundled pages, three fresh CPU runs of the original fork
 (`9f79b128`) took 190.0–255.8 s (median 245.4 s). With `--fast`, three

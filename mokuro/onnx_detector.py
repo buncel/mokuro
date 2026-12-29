@@ -82,11 +82,11 @@ class OnnxPageDetector:
         self.session = self._session(path)
 
     @staticmethod
-    def _session(path, *, dynamic=False):
+    def _session(path, *, dynamic=False, threads=3):
         import onnxruntime as ort
 
         options = ort.SessionOptions()
-        options.intra_op_num_threads = min(3, os.cpu_count() or 1)
+        options.intra_op_num_threads = min(threads, os.cpu_count() or 1)
         options.inter_op_num_threads = 1
         # The mask requests vary in shape. Avoid keeping a separate
         # allocation plan for every region size in a large collection.
@@ -112,9 +112,12 @@ class OnnxPageDetector:
 
 
 class RegionPageDetector(OnnxPageDetector):
-    def __init__(self, body, head):
-        super().__init__(body)
-        self.mask_session = self._session(head, dynamic=True)
+    def __init__(self, body, head, *, parallel_pages=False):
+        # Concurrent pages share the sessions. Avoid nested CPU thread pools.
+        threads = 1 if parallel_pages else 3
+        self.parallel_pages = parallel_pages
+        self.session = self._session(body, threads=threads)
+        self.mask_session = self._session(head, dynamic=True, threads=threads)
 
     def _predict(self, pixels, shape, dw, dh):
         from mokuro.region_mask import RegionMask
@@ -123,11 +126,11 @@ class RegionPageDetector(OnnxPageDetector):
         return boxes, RegionMask(self.mask_session, features, shape, dw, dh), maps
 
 
-def load_detector(path):
+def load_detector(path, *, parallel_pages=False):
     from mokuro.region_mask import split_detector
 
     try:
-        detector = RegionPageDetector(*split_detector(path))
+        detector = RegionPageDetector(*split_detector(path), parallel_pages=parallel_pages)
     except ImportError:
         logger.warning("Using the original ONNX detector. Install onnx>=1.16 to prepare region masks.")
     except Exception as exc:  # noqa: BLE001 - optional ONNX and runtime errors differ across versions.
