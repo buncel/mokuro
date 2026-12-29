@@ -8,11 +8,10 @@ from tqdm import tqdm
 
 from mokuro import __version__
 from mokuro.fast_ocr import MODEL as FAST_MODEL
+from mokuro.fast_ocr import region_workers
 from mokuro.manga_page_ocr import MangaPageOcr
 from mokuro.utils import dump_json, load_json
 from mokuro.volume import Volume
-
-MAX_PAGE_WORKERS = 6
 
 
 class MokuroGenerator:
@@ -39,7 +38,7 @@ class MokuroGenerator:
             )
             self._overlap = self.fast and self.mpocr.text_detector.device == "cpu" and (os.cpu_count() or 1) >= 4
             if self._overlap and parallel_pages and getattr(self.mpocr.text_detector, "parallel_pages", False):
-                self._page_workers = MAX_PAGE_WORKERS
+                self._page_workers = region_workers().pages
 
     def process_volume(self, volume: Volume, ignore_errors=False, no_cache=False):
         volume.path_ocr_cache.mkdir(parents=True, exist_ok=True)
@@ -61,7 +60,7 @@ class MokuroGenerator:
         pending = set()
         with (
             tqdm(total=len(img_paths), desc="Processing pages...") as progress,
-            ThreadPoolExecutor(max_workers=MAX_PAGE_WORKERS) as pool,
+            ThreadPoolExecutor(max_workers=region_workers().pages) as pool,
         ):
             for path, recognize in self._page_jobs(volume, img_paths, progress, ignore_errors, no_cache):
                 if self._overlap:

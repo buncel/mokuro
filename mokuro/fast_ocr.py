@@ -3,6 +3,7 @@
 import os
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 from loguru import logger
 
@@ -97,7 +98,17 @@ def _session(model):
     return open_session(model)
 
 
-def load_fast_ocr(*, parallel=False):
+class RegionWorkers(NamedTuple):
+    pages: int
+    crops: int
+
+
+def region_workers() -> RegionWorkers:
+    """Bound simultaneous pages and crops. Each active detector needs its own scratch space."""
+    return RegionWorkers(8, 6) if (os.cpu_count() or 1) > 8 else RegionWorkers(6, 4)
+
+
+def load_fast_ocr(*, parallel=False, parallel_pages=False):
     try:
         from huggingface_hub import hf_hub_download
         from manga_ocr_nar_small import MangaOcrNarSmall
@@ -119,7 +130,7 @@ def load_fast_ocr(*, parallel=False):
         from manga_ocr_nar_small.vocab import Vocab
 
         vocab = Vocab(root / "nar_vocabulary_6817.json")
-        workers = min(4, max(2, (os.cpu_count() or 1) // 2))
+        workers = region_workers().crops if parallel_pages else min(4, max(2, (os.cpu_count() or 1) // 2))
         return _ParallelOCR(_session(model), vocab, workers, _normalization_table())
     return MangaOcrNarSmall(backend="onnx", model_dir=root, threads=min(2, os.cpu_count() or 1))
 

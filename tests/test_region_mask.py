@@ -124,6 +124,21 @@ def test_split_cached_only_after_both_graphs_are_ready(tmp_path, monkeypatch):
     assert export_mock.call_count == 2
 
 
+@pytest.mark.parametrize("error", [ImportError(), PermissionError()])
+def test_previous_region_cache_still_works_without_conversion(tmp_path, error):
+    source = tmp_path / "source.onnx"
+    previous = tmp_path / "source.onnx.regions-v1"
+    previous.mkdir()
+    files = previous / "detector.onnx", previous / "mask.onnx"
+    for path in files:
+        path.touch()
+    with patch.object(region_mask, "_export", side_effect=error):
+        assert split_detector(source) == files
+        files[1].unlink()
+        with pytest.raises(type(error)):
+            split_detector(source)
+
+
 @pytest.mark.parametrize("error", [ImportError(), PermissionError(), ValueError("invalid graph")])
 def test_export_failure_preserves_original_detector(tmp_path, error):
     path = tmp_path / "source.onnx"

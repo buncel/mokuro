@@ -94,7 +94,10 @@ class MangaPageOcr:
                 logger.warning("Ignoring --region_masks. It requires CPU detection and a detector input size of 1024.")
             self.text_detector = _onnx_detector(region_masks, parallel_pages=parallel_pages) if use_onnx else None
             parallel = device == "cpu" and self.batch_size > 1 and (os.cpu_count() or 1) >= 4
-            self.mocr = load_fast_ocr(parallel=parallel)
+            self.mocr = load_fast_ocr(
+                parallel=parallel,
+                parallel_pages=parallel_pages and getattr(self.text_detector, "parallel_pages", False),
+            )
             if self.text_detector is not None:
                 return
 

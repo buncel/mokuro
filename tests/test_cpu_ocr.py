@@ -200,7 +200,7 @@ def test_cpu_fast_initializes_detector_before_recognizer(monkeypatch, cpus, batc
     monkeypatch.setattr("os.cpu_count", lambda: cpus)
     monkeypatch.setattr("mokuro.fast_ocr.load_fast_ocr", lambda **kw: calls.append(kw) or object())
     MangaPageOcr(fast=True, force_cpu=True, batch_size=batch)
-    assert calls == [("detector", False), {"parallel": parallel}]
+    assert calls == [("detector", False), {"parallel": parallel, "parallel_pages": False}]
 
 
 def test_parallel_recognizer_isolates_inputs_and_preserves_order(monkeypatch):
@@ -250,30 +250,34 @@ def test_fast_grayscale_matches_original_patches(shape):
         np.testing.assert_array_equal(array, expected[key][:count], strict=True)
 
 
-def test_concurrent_pages_use_ready_crops_and_preserve_order(tmp_path, monkeypatch):
-    volume = make_volume(tmp_path, 8)
+@pytest.mark.parametrize(("cpus", "page_count", "crops"), [(8, 6, 4), (9, 8, 6), (32, 8, 6)])
+def test_concurrent_pages_use_ready_crops_and_preserve_order(tmp_path, monkeypatch, cpus, page_count, crops):
+    from mokuro.fast_ocr import region_workers
+
+    volume = make_volume(tmp_path, page_count + 2)
     volume.path_ocr_cache.mkdir(parents=True)
     (volume.path_ocr_cache / "1.json").write_text('{"label":"manual"}', encoding="utf-8")
-    barrier = Barrier(6, timeout=5)
+    barrier = Barrier(page_count, timeout=5)
     released = Event()
 
     def process(path):
-        if path.stem in ("0", "2", "3", "4", "5", "6"):
+        if int(path.stem) <= page_count:
             barrier.wait()
         if path.stem == "0":
             # The next page must be allowed to start before this slow one finishes.
             assert released.wait(timeout=5)
-        if path.stem == "7":
+        if int(path.stem) == page_count + 1:
             released.set()
         return {"label": path.stem, "blocks": [], "ocr_model": MODEL}
 
-    reader = reader_for(Mock(), monkeypatch, cpus=8)
+    reader = reader_for(Mock(), monkeypatch, cpus=cpus)
+    assert region_workers() == (page_count, crops)
     reader.text_detector.parallel_pages = True
     reader.side_effect = process
     MokuroGenerator(fast=True, region_masks=True).process_volume(volume)
     pages = json.loads(volume.path_mokuro.read_text(encoding="utf-8"))["pages"]
-    assert [p["label"] for p in pages] == ["0", "manual", "2", "3", "4", "5", "6", "7"]
-    assert reader.call_count == 7
+    assert [p["label"] for p in pages] == ["0", "manual", *map(str, range(2, page_count + 2))]
+    assert reader.call_count == page_count + 1
     reader.prepare_page.assert_not_called()
 
 

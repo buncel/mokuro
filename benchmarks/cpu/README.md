@@ -34,9 +34,83 @@ were cached for both. Each fresh run started without page results.
 python benchmarks/ocr.py /path/to/3e8dfece --force-cpu --both-fast --runs 5
 ```
 
+## Compact detector
+
+The verified 1024 px model contains convolution filters whose coefficients
+are all exactly zero. Some still have a subnormal FP32 bias. The CPU detector
+already sets `session.set_denormal_as_zero`, so these channels produce zero.
+One 512-channel layer alone has 473 such filters. The converter keeps 48
+channels there, including nine inactive ones to suit the runtime's vectorized
+kernels. It keeps every filter with a nonzero coefficient or normal bias.
+
+The conversion follows the same channel order through activations, residual
+connections, concatenations and upsampling. It checks both graphs before
+publishing them together under `.regions-v2`. The two files total 35.3 MB,
+down from 94.6 MB. The source download, detector thresholds, OCR model,
+input resolution and patch budget are unchanged.
+
+### Complete CLI timings
+
+We alternated three pairs of fresh processes against `7f964cb5` on a shared
+nine-vCPU Xeon Platinum 8573C. Both checkouts used ONNX Runtime 1.32.0 and
+prepared models. The clock includes startup, image decoding, detection,
+recognition, page JSON, .mokuro and HTML export. Every run used
+`--fast --force_cpu --region_masks --no_cache`.
+
+| Volume | Previous elapsed seconds | New elapsed seconds | Median seconds per page | Time saved |
+| --- | --- | --- | --- | ---: |
+| Six JPEGs | 7.716, 7.733, 9.433 | 5.561, 5.573, 4.987 | 1.289 → 0.927 | 28% |
+| 18 files | 19.180, 17.019, 16.248 | 12.127, 11.553, 11.219 | 0.946 → 0.642 | 32% |
+
+On 18 files, median total CPU time fell from 102.7 to 77.6 seconds. Peak
+resident memory ranged from 2,707 to 2,863 MiB in the new version. The
+fastest of these three runs took 0.623 seconds per page. The shared
+host's load and the number of lines on each page matter.
+
+### Separating the effects
+
+Keeping the previous six page and four crop workers, the compact graph
+alone reduced the median from 0.965 to 0.723 seconds per page in a separate
+three-pair test on the 18 files. Peak memory ranged from 2,350 to 2,682 MiB.
+
+Eight page and six crop workers finished in 11.201, 11.941 and 11.790
+seconds in tuning runs on that volume. Peak memory reached 3,183 MiB.
+Mokuro now uses these limits above eight logical CPUs. On eight logical
+CPUs it keeps the smaller pool. Worker limits are heuristics based on the
+nine-vCPU test host. Further limits on concurrent detector calls and replacing
+transposed convolutions with convolution and pixel shuffle gave inconsistent
+gains.
+
+### Accuracy checks
+
+The 18 input files are JPEG, WebP and AVIF encodings of six pages. We also
+checked eight derived inputs, including a blank image, cropped panels and
+two page spreads. All 529 crops after long-line splitting were identical
+pixel for pixel, in order, and the page geometry matched the previous
+region detector. The CLI reproduced all 375 lines and their coordinates.
+On the six JPEGs, box predictions were bit-identical.
+Different convolution shapes changed some line probabilities by up to
+0.0000024. No pixels crossed the 0.3 threshold in that comparison.
+
+These are regression checks on a small sample. Near-threshold predictions
+on other pages or CPUs can differ. See the [panel review](../../README.md#reading-accuracy-on-the-sample-pages)
+for the existing fast recognizer's errors.
+
+To repeat the comparison, use a checkout of `7f964cb5` with its submodule
+initialized. Run from the new checkout after preparing both models.
+
+```bash
+python benchmarks/ocr.py /path/to/7f964cb5 --force-cpu --both-region-masks --runs 3
+volume=$(mktemp -d)
+for format in test0 test1_webp test4_avif; do
+    cp -R "tests/data/input/$format/vol1" "$volume/$format"
+done
+python benchmarks/ocr.py /path/to/7f964cb5 --force-cpu --both-region-masks --runs 3 --volume "$volume"
+```
+
 ## Parallel recognition
 
-The current CPU path uses a shared pool of up to four recognition workers.
+At `7f964cb5`, the CPU path began using a shared pool of up to four recognition workers.
 Each worker resizes one grayscale crop and creates all three model channels
 using a table of float32 normalization values. Each crop has its own inputs.
 Workers can finish in any order. The caller collects their predictions in
@@ -49,8 +123,8 @@ It retains all input features, the original attention calculation and the
 324-patch budget. Only the pinned exports can be converted. The first
 conversion took about 0.9 s and created a 31 MB cache file on the test host.
 
-With region masks on at least eight logical CPUs, up to six pages can share
-the detector and recognition pool. Each page uses one detector thread.
+At this revision, with region masks and at least eight logical CPUs, up to
+six pages shared the detector and recognition pool. Each page uses one detector thread.
 The CLI also defaults OpenCV to a single thread for this mode, respecting
 `OPENCV_FOR_THREADS_NUM`. A batch size below four keeps the smaller pipeline.
 
@@ -65,9 +139,9 @@ had nine shared Xeon Platinum 8573C vCPUs and ONNX Runtime 1.32.0.
 | Input and revision | Elapsed seconds | Median seconds per page |
 | --- | --- | ---: |
 | Six JPEGs, previous fast mode (`c3fc7638`) | 9.005, 10.755, 11.229 | 1.79 |
-| Six JPEGs, current | 7.816, 7.603, 6.499, 7.247 | 1.24 |
+| Six JPEGs, `7f964cb5` | 7.816, 7.603, 6.499, 7.247 | 1.24 |
 | 18 files, previous fast mode (`c3fc7638`) | 21.395, 26.301, 34.701 | 1.46 |
-| 18 files, current | 16.790, 16.095, 17.370, 17.745, 17.021 | 0.95 |
+| 18 files, `7f964cb5` | 16.790, 16.095, 17.370, 17.745, 17.021 | 0.95 |
 
 The 18-file case was a single volume containing JPEG, WebP and AVIF
 versions of the same six pages. Peak resident memory for the new version
@@ -128,7 +202,8 @@ remaining queries. Long lines use two overlapping sections joined before
 resizing and refinement, unless a full mask is already available.
 
 The first run splits the checksum-verified export in the local model cache.
-The new files take about 95 MB together. No additional weights are fetched.
+The initial implementation used about 95 MB for the pair of models. The
+[compact version](#compact-detector) uses 35 MB. No additional weights are fetched.
 For a direct comparison, use the same Python environment for both revisions.
 
 ```bash

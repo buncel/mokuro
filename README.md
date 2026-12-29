@@ -154,22 +154,24 @@ mokuro /path/to/volume --fast --force_cpu --region_masks
 
 This keeps the full 1024 px detector input and computes a segmentation mask
 only where grouping or splitting needs it. The first run splits the verified
-ONNX export into two cached models, taking about four seconds and 95 MB of
-additional disk space on the test machine. If setup fails, Mokuro falls back
-to the original detector.
+ONNX export into two cached models and removes inactive channels. Conversion
+took 1.3 seconds and 35 MB of additional disk space on the test machine.
+Upgrading leaves the older region models intact. Mokuro can still use them
+if the exporter is missing or the cache is read-only. If region setup fails,
+it falls back to the original detector.
 
-On machines with at least eight logical CPUs, Mokuro can process up to six
-pages at once with this detector. The shared recognition workers can start
-as soon as any page is ready. This used about 3 GB of RAM in our longer
-test. Set `--batch_size=2` to keep the smaller one-page lookahead and
-limit recognition to two crops at once. Omit `--region_masks` to keep the
-original fast detector.
+On eight logical CPUs, this detector can process up to six pages at once
+with four shared recognition workers. Above eight logical CPUs the limits
+rise to eight pages and six workers. Each extra page needs scratch space.
+The larger pool used about 3 GB of RAM in our tests. Set `--batch_size=2`
+to keep the one-page lookahead and limit recognition to two crops at once.
+Omit `--region_masks` to keep the original fast detector.
 
-On a shared nine-vCPU Xeon, the complete command took a median of **0.95 s
-per page** for one 18-file volume and **1.24 s per page** for six JPEGs.
+On a shared nine-vCPU Xeon, the complete command took a median of **0.64 s
+per page** for one 18-file volume and **0.93 s per page** for six JPEGs.
 The larger test uses the same six pages in three formats. Model files were
 already prepared and each run did fresh OCR. The outputs matched the prior
-fast mode on those pages. See the [end-to-end measurements](benchmarks/cpu/README.md#parallel-recognition)
+fast mode on those pages. See the [end-to-end measurements](benchmarks/cpu/README.md#compact-detector)
 for timing, memory use and accuracy checks.
 
 ### Comparing two checkouts

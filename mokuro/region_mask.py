@@ -23,6 +23,8 @@ HALO = 4
 def _export(source, body, head):
     import onnx
 
+    from mokuro.compact_detector import compact_channels
+
     logger.info("Preparing the CPU detector and mask models for first use")
     model = onnx.shape_inference.infer_shapes(onnx.load(source))
     extractor = onnx.utils.Extractor(model)
@@ -30,19 +32,22 @@ def _export(source, body, head):
     mask = extractor.extract_model(list(FEATURES), ["seg"])
     # The mask head is fully convolutional. Let ORT infer spatial extents
     # for each crop, retaining static batch and channel dimensions.
-    for tensor in [*mask.graph.input, *mask.graph.output, *mask.graph.value_info]:
+    for tensor in [*mask.graph.input, *mask.graph.output]:
         for dim in tensor.type.tensor_type.shape.dim[2:]:
             dim.ClearField("dim_value")
-    for graph, path in [(detector, body), (mask, head)]:
-        onnx.checker.check_model(graph)
-        onnx.save(graph, path)
+    for submodel, path in [(detector, body), (mask, head)]:
+        compact_channels(submodel.graph)
+        onnx.checker.check_model(submodel, full_check=True)
+        onnx.save(submodel, path)
 
 
 def split_detector(source):
     """Build both subgraphs from the verified original once per cache."""
-    directory = source.with_name(source.name + ".regions-v1")
+    directory = source.with_name(source.name + ".regions-v2")
     body, head = directory / "detector.onnx", directory / "mask.onnx"
-    if not (body.is_file() and head.is_file()):
+    if body.is_file() and head.is_file():
+        return body, head
+    try:
         with TemporaryDirectory(dir=source.parent) as tmp:
             stage = Path(tmp) / "regions"
             stage.mkdir()
@@ -53,6 +58,15 @@ def split_detector(source):
                 # A concurrent process may have finished the same conversion.
                 if not (body.is_file() and head.is_file()):
                     raise
+    except (ImportError, OSError):
+        # A previous installation can still run offline without the exporter
+        # or write access to the cache.
+        old = source.with_name(source.name + ".regions-v1")
+        previous = old / body.name, old / head.name
+        if not all(path.is_file() for path in previous):
+            raise
+        logger.warning("Using the previous region models. Install onnx>=1.16 and allow cache writes to upgrade.")
+        return previous
     return body, head
 
 
