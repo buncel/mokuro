@@ -29,7 +29,9 @@ class PageMask:
     def refined(self):
         dense = self.raw if isinstance(self.raw, np.ndarray) else self.raw.for_splitting()
         refined = refine_mask(self.img, dense, self.blocks, refine_mode=REFINEMASK_ANNOTATION)
-        return refine_undetected_mask(self.img, dense, refined, self.blocks, refine_mode=REFINEMASK_ANNOTATION)
+        # The detector clears already-refined pixels in place. Later
+        # captions on this page still need the original probabilities.
+        return refine_undetected_mask(self.img, dense.copy(), refined, self.blocks, refine_mode=REFINEMASK_ANNOTATION)
 
     def __call__(self):
         return self.refined

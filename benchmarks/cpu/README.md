@@ -34,9 +34,74 @@ were cached for both. Each fresh run started without page results.
 python benchmarks/ocr.py /path/to/3e8dfece --force-cpu --both-fast --runs 5
 ```
 
+## External manga check
+
+We sampled 960 [JMangaBench Read](https://huggingface.co/datasets/muscgab/JMangaBench_Read)
+and 480 [JMangaBench Hard](https://huggingface.co/datasets/muscgab/JMangaBench_Hard)
+crops. [The script](manga.py) pins the revisions, filters for rating `g` and
+uses each page ID at most once across both sources. The first 288 examples
+(`dev`) and the next 576 (`test`) informed the changes. In particular, tilted
+columns can overlap in a rectangular projection, so the detector now checks
+the actual polygons. We reserved the final 576 (`confirm`) for evaluation.
+
+We placed 16 crops on each 1024 × 1024 white sheet and ran the full fast CLI.
+Each line goes to the cell containing its center. We concatenate lines in
+export order, counting missing and repeated text in the edit distance. The
+artificial spacing and backgrounds differ from real pages. We use the
+published labels, which include transcriptions without human review. These
+figures measure this pipeline outside the official JMangaBench protocol.
+
+| Held-out set | Scored crops | Characters | Exact at `f647d37` | Exact now | Character error before | Character error now |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Read | 384 | 3,902 | 279 | 287 | 11.20% | 10.33% |
+| Hard | 191 | 634 | 50 | 58 | 60.41% | 55.52% |
+| Combined | 575 | 4,536 | 329 | 345 | 18.08% | 16.64% |
+
+The [sample review normalization](review.py) leaves one punctuation-only
+reference empty. Of the remaining 575, 22 improved and six got worse.
+For example, the detector recovered ガチャ and stopped repeating いっただきま〜,
+but ココア lost a コ. On Hard, 95 scored cells still had no normalized
+output, including 66 of the 103 sound effects. Counting punctuation too,
+with NFKC normalization and whitespace removed, errors
+fell from 1,086 to 1,010 in 5,296 characters across all 576 crops.
+
+Separate full-page spot checks showed 元ノうたち changing to 元ノラたち
+on [a manga demo page](https://kha-white.github.io/manga-demo/UchiNoNyan%27sDiary/003a.jpg)
+and 会講を始めます！ changing to 会議を始めます！ on
+[a Koharu fixture](https://github.com/mayocream/koharu/blob/HEAD/crates/koharu-ml/benches/fixtures/object_detection/1.jpg).
+The second page also gained a previously missed アヤネ.
+
+We timed five pairs on nine Xeon Platinum 8573C vCPUs with
+ONNX Runtime 1.32.0. Weights and derived models were cached. Every run
+included startup, fresh OCR and JSON, HTML and .mokuro export.
+
+| Seconds per file | Median at `f647d37` | Median now | Mean before | Mean now |
+| --- | ---: | ---: | ---: | ---: |
+| 36 held-out sheets | 0.582 | 0.557 | 0.590 | 0.600 |
+| Six bundled pages in JPEG, WebP and AVIF, 18 files | 0.608 | 0.553 | 0.596 | 0.581 |
+
+The final two pairs were slower for both versions. The ranges overlap and
+the sheet mean rose by 1.7%, so a small slowdown is possible. All runs of
+each version gave identical pages. The changes reuse the detector outputs
+and run recognition once per crop. The number of crops can change.
+
+To repeat the accuracy check, install the fast dependencies in both checkouts
+and `huggingface_hub` for downloading the data. Run from the candidate checkout.
+Use the same `--split` for both script calls if changing the default `confirm`.
+
+```bash
+work=$(mktemp -d)
+python -m benchmarks.cpu.manga --root "$work/data" --download --prepare "$work/pages"
+cp -R "$work/pages" "$work/before"
+flags=(--fast --force_cpu --region_masks --no_cache --disable_confirmation)
+(cd /path/to/f647d37 && python -m mokuro "$work/before" "${flags[@]}")
+python -m mokuro "$work/pages" "${flags[@]}"
+python -m benchmarks.cpu.manga --root "$work/data" --compare "$work/before.mokuro" "$work/pages.mokuro"
+```
+
 ## Fast recognition accuracy
 
-Fast mode now uses the source image to recover missing strokes at the
+At `f647d37`, fast mode began using the source image to recover missing strokes at the
 edges of detected lines. It can isolate white glyphs inside black disks,
 remove a connected speech bubble border, and recover clipped characters
 from adjacent columns or a short continuation of the segmentation mask.

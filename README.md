@@ -223,9 +223,11 @@ already downloaded. Other hardware and page layouts may give different results.
 
 ### Reading accuracy on the sample pages
 
-Fast mode now adjusts the pixels sent to recognition for clipped columns,
-bubble borders and white letters inside dark circles. It keeps the detected
-coordinates and runs the recognizer once per crop. Cached pages keep their
+Fast mode adjusts the pixels sent to recognition for clipped columns,
+bubble borders and white letters inside dark circles. The ONNX detector
+can merge duplicate regions, keep furigana with its base text and recover
+isolated lettering. These changes can affect line coordinates and counts.
+The recognizer runs once per crop. Cached pages keep their
 existing text. To try the changes, use a fresh copy of a volume or add
 `--no_cache` if you are willing to replace the saved OCR and any manual edits.
 
@@ -246,6 +248,12 @@ those pages, with no independent human verification. It does not measure
 undetected text or predict accuracy on other books. One kana size still
 differs from the reference (`奴だなぁ` versus `奴だなあ`).
 See the [examples, timings and review command](benchmarks/cpu/README.md#fast-recognition-accuracy).
+
+We also tested 1,440 labeled crops from different manga pages. On the 576
+held back for the final comparison, the normalized character error rate
+fell from 18.08% to 16.64%. Six readings got worse. The [external manga
+check](benchmarks/cpu/README.md#external-manga-check) covers the data split,
+limitations of testing on sheets of crops, CPU timings and reproduction steps.
 
 ## Other options
 

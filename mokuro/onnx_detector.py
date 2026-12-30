@@ -14,16 +14,22 @@ from loguru import logger
 from shapely.geometry import Polygon
 
 from comic_text_detector.utils.imgproc_utils import letterbox
+from mokuro.fast_lines import refine_lines
 from mokuro.page_regions import page_regions
 
 
 def _text_boxes(prediction, scale):
+    boxes, labels, scores = _proposals(prediction, scale, 0.4)
+    return boxes, labels, scores.round(3)
+
+
+def _proposals(prediction, scale, threshold):
     # YOLO first filters objectness, then the best class score per box.
-    proposals = prediction[prediction[:, 4] > 0.4]
+    proposals = prediction[prediction[:, 4] > threshold]
     confidence = proposals[:, 5:] * proposals[:, 4:5]
     scores = confidence.max(axis=1)
     ids = np.argsort(-scores, kind="stable")[:30000]
-    ids = ids[scores[ids] > 0.4]
+    ids = ids[scores[ids] > threshold]
     labels = confidence[ids].argmax(axis=1).astype(np.int32)
     center, half_size = proposals[ids, :2], proposals[ids, 2:4] * 0.5
     boxes = np.concatenate((center - half_size, center + half_size), axis=1)
@@ -40,7 +46,7 @@ def _text_boxes(prediction, scale):
         intersection = np.prod(np.maximum(xy1 - xy0, 0), axis=1)
         remaining = rest[intersection <= 0.35 * (area[i] + area[rest] - intersection)]
     boxes *= np.asarray(scale * 2, dtype=np.float32)
-    return boxes[keep].astype(np.int32), labels[keep], scores[ids][keep].round(3)
+    return boxes[keep].astype(np.int32), labels[keep], scores[ids][keep]
 
 
 def _corners(rect):
@@ -106,9 +112,14 @@ class OnnxPageDetector:
         pixels /= 255
         boxes, mask, maps = self._predict(pixels, img.shape, dw, dh)
         scale = (img.shape[1] / (1024 - dw), img.shape[0] / (1024 - dh))
-        boxes = _text_boxes(boxes[0], scale)
+        boxes, labels, scores = _proposals(boxes[0], scale, 0.18)
+        strong = scores > 0.4
+        primary = boxes[strong], labels[strong], scores[strong].round(3)
         lines = np.asarray(list(_text_lines(maps[0, 0])))
-        return page_regions(img, boxes, lines, mask, scale, dw, dh)
+        blocks, page_mask = page_regions(img, primary, lines, mask, scale, dw, dh)
+        # Keep the lazy mask's reference to the final block list.
+        blocks[:] = refine_lines(blocks, boxes, scores, maps[0, 0], scale, img)
+        return blocks, page_mask
 
 
 class RegionPageDetector(OnnxPageDetector):

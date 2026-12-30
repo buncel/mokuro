@@ -186,13 +186,41 @@ def recognition_crop(img, bounds, index, line, block, mask, text_height):
             return circles
         # Generic horizontal padding can pick up framing rules or an
         # adjacent line when the block contains several font sizes.
-        if w >= 6 * h:
-            return img[y : b + 1, x : r + 1]
-        if w >= 3 * h and len(bounds) > 1 and block.font_size > 1.5 * h:
+        if 3 * h <= w < 6 * h and len(bounds) > 1 and block.font_size > 1.5 * h:
             pad = round(h / 10)
             return img[y : b + 1, max(0, x - pad) : r + pad + 1]
+        # For small type, avoid interpolating twice. The detector also
+        # pads short English labels heavily, sometimes including other rows.
+        compact = getattr(block, "language", None) == "eng" and w < 3 * h and line[0, 1] == line[1, 1]
+        if w >= 6 * h or (h <= 0.65 * w and ((len(bounds) > 1 and h <= 32) or compact)):
+            return img[y : b + 1, x : r + 1]
         return None
+    tilt = abs(line[0, 0] - line[3, 0])
+    if len(bounds) == 1 and tilt < 0.12 * w:
+        # A wider block prediction can include a clipped first kana or
+        # voicing marks. Limit growth so the crop stays in this column.
+        left, top, right, bottom = map(int, block.xyxy)
+        if (
+            left <= x < r <= right
+            and top <= y < b <= bottom
+            and right - left < 2 * w
+            and 0.85 * w <= h < 12 * w
+            and bottom - top < 1.45 * h
+            and (right - left > 1.5 * w or 0.4 * w < y - top < w)
+        ):
+            return img[max(0, top) : bottom + 1, max(0, left) : right + 1]
     crop = _vertical(img, bounds, index, block.xyxy, line, mask)
-    if crop is None:
-        return None
-    return cv2.resize(crop, (text_height, max(1, int(text_height * crop.shape[0] / crop.shape[1]))))
+    if crop is not None:
+        return cv2.resize(crop, (text_height, max(1, int(text_height * crop.shape[0] / crop.shape[1]))))
+    # Tight, small type in adjacent columns loses detail in a second
+    # resize. Keep the transform for short, isolated or rotated lettering.
+    if len(bounds) > 1 and 6 <= w <= 32 and 2.5 * w <= h <= 13 * w and tilt <= 1:
+        return img[y : b + 1, x : r + 1]
+    if w > 32 and h >= 2 * w and tilt <= 0.12 * w:
+        top = max(0, y - round(w * 0.22))
+        # Never borrow marks from a preceding fragment of the same column.
+        if any(i != index and a < r and c > x and d > top and t < y for i, (a, t, c, d) in enumerate(bounds)):
+            return None
+        if (img[y : y + 2, x:r, 1] < 128).any() and (img[top:y, x:r, 1] < 128).any():
+            return img[top : b + 1, x : r + 1]
+    return None

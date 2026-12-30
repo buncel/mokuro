@@ -50,9 +50,9 @@ def test_reversed_glyphs_must_form_a_row(page):
 def test_recover_start_only_with_ink_and_adjacent_column(page):
     boxes = [(60, 40, 80, 120), (30, 20, 50, 120)]
     box = (30, 20, 80, 120)
-    assert vertical(page, boxes, box=box) is None
+    np.testing.assert_array_equal(vertical(page, boxes, box=box), page[40:121, 60:81])
     page[24:36, 65:74] = 0
-    assert vertical(page, [boxes[0], (30, 40, 50, 120)], box=box) is None
+    np.testing.assert_array_equal(vertical(page, [boxes[0], (30, 40, 50, 120)], box=box), page[40:121, 60:81])
     result = vertical(page, boxes, box=box)
     assert result.shape[1] == 64
     assert result[0:64].min() == 0
@@ -72,7 +72,7 @@ def test_only_trim_connected_border_with_clear_gap(page):
     result = vertical(page, boxes)
     assert result[:12].min() == 255 and result.min() == 0
     page[47:50, 62:65] = 0  # Unconnected lettering would be removed.
-    assert vertical(page, boxes) is None
+    np.testing.assert_array_equal(vertical(page, boxes), page[40:121, 60:81])
 
 
 def test_tilted_continuation_requires_ink_and_mask_and_stops_at_gap(page):
@@ -167,3 +167,36 @@ def test_dot_ornament_requires_isolation_and_different_dot_sizes(page):
     np.testing.assert_array_equal(trim_ornament(column), column[64:])
     column[50:70, 32] = 0
     assert trim_ornament(column) is column
+
+
+def test_small_print_uses_native_pixels_and_preserves_skew_fallback(page):
+    page[10:115:2, 30:47:2] = 0
+    boxes = [(30, 10, 46, 114), (10, 10, 26, 114)]
+    assert vertical(page, boxes[:1]) is None
+    np.testing.assert_array_equal(vertical(page, boxes), page[10:115, 30:47])
+    assert vertical(page, boxes, tilt=4) is None
+
+
+def test_column_can_use_supporting_block_but_never_shrink_to_it(page):
+    boxes = [(40, 25, 60, 170)]
+    page[15:22, 62:65] = 0
+    np.testing.assert_array_equal(vertical(page, boxes, box=(40, 13, 66, 172)), page[13:173, 40:67])
+    assert vertical(page, boxes, box=(40, 13, 66, 142)) is None
+
+
+def test_high_resolution_clipped_start_needs_ink_on_both_sides(page):
+    boxes = [(50, 40, 100, 160)]
+    page[32:39, 61:65] = 0
+    assert vertical(page, boxes) is None
+    page[40:47, 62:66] = 0
+    np.testing.assert_array_equal(vertical(page, boxes), page[29:161, 50:101])
+    assert vertical(page, [*boxes, (50, 12, 100, 38)]) is None
+
+
+def test_tight_rows_keep_native_pixels_without_changing_isolated_title(page):
+    line = rectangle(20, 40, 110, 60)
+    boxes = [(20, 40, 110, 60), (20, 62, 110, 82)]
+    block = SimpleNamespace(vertical=False, font_size=20)
+    result = recognition_crop(page, boxes, 0, line, block, None, 64)
+    np.testing.assert_array_equal(result, page[40:61, 20:111])
+    assert recognition_crop(page, boxes[:1], 0, line, block, None, 64) is None
