@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from mokuro import MangaPageOcr
-from mokuro.fast_crops import line_bounds, recognition_crop, trim_ornament
+from mokuro.fast_crops import bubble_crop, line_bounds, recognition_crop, trim_ornament
 
 
 def rectangle(x, y, right, bottom):
@@ -200,3 +200,46 @@ def test_tight_rows_keep_native_pixels_without_changing_isolated_title(page):
     result = recognition_crop(page, boxes, 0, line, block, None, 64)
     np.testing.assert_array_equal(result, page[40:61, 20:111])
     assert recognition_crop(page, boxes[:1], 0, line, block, None, 64) is None
+
+
+def test_dakuten_padding_stops_at_neighbor_and_page_edge(page):
+    boxes = [(30, 10, 46, 114), (10, 10, 26, 114)]
+    page[20:24, 46:49] = 0
+    np.testing.assert_array_equal(vertical(page, boxes), page[10:115, 30:49])
+    boxes[1] = (48, 10, 65, 100)
+    np.testing.assert_array_equal(vertical(page, boxes), page[10:115, 30:47])
+    boxes[0] = (223, 10, 239, 114)
+    np.testing.assert_array_equal(vertical(page, boxes, tilt=2), page[10:115, 223:])
+
+
+def test_crowded_columns_read_once_with_matching_coordinates(monkeypatch, page):
+    lines = np.array([rectangle(40, 10, 60, 50), rectangle(20, 10, 40, 60)])
+    block = SimpleNamespace(
+        vertical=True, language="ja", font_size=20, xyxy=[20, 10, 60, 60], lines_array=lambda: lines
+    )
+    monkeypatch.setattr("mokuro.manga_page_ocr.imread", lambda _: page)
+    reader = MangaPageOcr(disable_ocr=True)
+    reader.disable_ocr = False
+    reader.fast = True
+    reader.text_detector = Mock()
+    reader.text_detector.detect.return_value = ([block], None)
+    reader._recognize = Mock(return_value=["斉藤"])
+    result = reader("page")["blocks"][0]
+    reader._recognize.assert_called_once()
+    assert [crop.size for crop in reader._recognize.call_args.args[0]] == [(41, 51)]
+    assert result["lines_coords"] == [rectangle(*block.xyxy).tolist()]
+    assert result["lines"] == ["斉藤"]
+
+
+def test_separate_columns_stay_separate_unless_reversed(page):
+    block = SimpleNamespace(vertical=True, language="ja", font_size=20, xyxy=[20, 10, 62, 60])
+    lines = np.array([rectangle(42, 10, 62, 50), rectangle(20, 10, 40, 60)])
+    assert bubble_crop(page, lines, block) is None
+    np.testing.assert_array_equal(bubble_crop(page, lines[::-1], block), page[10:61, 20:63])
+    block.vertical = False
+    assert bubble_crop(page, lines[::-1], block) is None
+    block.vertical = True
+    for other in (rectangle(20, 34, 42, 60), rectangle(0, 10, 20, 60)):
+        assert bubble_crop(page, np.array([other, lines[0]]), block) is None
+    lines[0, 3, 0] += 6
+    assert bubble_crop(page, lines[::-1], block) is None

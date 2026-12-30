@@ -44,6 +44,12 @@ def samples(metadata, split):
                 break
         if count:
             raise ValueError(f"Insufficient distinct {name} pages for {phase}")
+    if split == "dialogue":
+        # Keep all dialogue on the remaining pages, including short replies.
+        # The page exclusion applies to both prior sources and all rounds.
+        rows = (row for row in pools["Read"] if row["page_id"] not in used and row["role"] == "d")
+        for row in sorted(rows, key=lambda row: hashlib.sha256(row["key"].encode()).digest()):
+            yield "Read", row
 
 
 def source(root, name, filename, download):
@@ -79,16 +85,16 @@ def prepare(rows, output, root, download):
         x = cell % SIDE * CELL + (CELL - w) // 2
         method = cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC
         sheet[y : y + h, x : x + w] = cv2.resize(crop, (w, h), interpolation=method)
-        if cell == SIDE**2 - 1:
+        if cell == SIDE**2 - 1 or i == len(rows) - 1:
             target = output / f"{i // SIDE**2:03d}.png"
             if not cv2.imwrite(str(target), sheet):
                 raise OSError(target)
 
 
 def readings(pages, count):
-    if len(pages) * SIDE**2 != count:
+    if len(pages) != (count + SIDE**2 - 1) // SIDE**2:
         raise ValueError("Incorrect sheet count")
-    texts = [""] * count
+    texts = [""] * (len(pages) * SIDE**2)
     for i, page in enumerate(pages):
         if page["img_path"] != f"{i:03d}.png" or page["img_width"] != CELL * SIDE or page["img_height"] != CELL * SIDE:
             raise ValueError("Unexpected page order or dimensions")
@@ -98,7 +104,7 @@ def readings(pages, count):
                 if not (0 <= x < SIDE and 0 <= y < SIDE):
                     raise ValueError("Line outside page")
                 texts[i * SIDE**2 + y * SIDE + x] += text
-    return texts
+    return texts[:count]
 
 
 def literal(text):
@@ -113,6 +119,8 @@ def compare(rows, before, after):
                 if name != dataset or not (target := mode(row["text"])):
                     continue
                 errors.append((len(target), distance(target, mode(a)), distance(target, mode(b))))
+            if not errors:
+                continue
             length, old, new = zip(*errors, strict=True)
             print(dataset, mode.__name__, len(errors), "crops,", sum(length), "characters")
             for label, values in (("before", old), ("after", new)):
@@ -123,7 +131,7 @@ def compare(rows, before, after):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--split", choices=("dev", "test", "confirm"), default="confirm")
+    parser.add_argument("--split", choices=("dev", "test", "confirm", "dialogue"), default="confirm")
     parser.add_argument("--download", action="store_true", help="Fetch missing benchmark files from Hugging Face")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--prepare", type=Path, help="New directory for input images")

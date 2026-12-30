@@ -101,7 +101,59 @@ def _duplicates(blocks, bounds):
             if same.any() or (len(inside) >= 2 and inside.sum() > 0.72):
                 skip.add(i)
                 break
+            # Short final columns and spaces between columns leave holes
+            # in the ink coverage of a complete bubble. Check the extent
+            # of the lines together, still requiring polygon overlap for
+            # every column so tilted neighbours cannot absorb each other.
+            if len(other) >= 2 and other.min() >= 0.75:
+                start, end = bounds[j]
+                start, end = start.min(0), end.max(0)
+                common = _intersection(low[0], high[0], start, end)
+                if common >= 0.6 * max((end - start).prod(), (high[0] - low[0]).prod()):
+                    skip.add(i)
+                    break
     return skip
+
+
+def _join_broken_columns(blocks, bounds, img):
+    """A long vowel stroke can split a column into two detections."""
+    columns = []
+    for k, (block, (low, high)) in enumerate(zip(blocks, bounds, strict=True)):
+        if block.vertical:
+            for i, ((x, y), (r, b)) in enumerate(zip(low, high, strict=True)):
+                if 8 <= r - x <= b - y <= 4 * (r - x):
+                    columns.append((k, i, int(x), int(y), int(r), int(b)))
+
+    joined, removed = set(), set()
+    for k, i, x, y, r, b in columns:
+        block = blocks[k]
+        if len(block.lines) == 1 or (k, i) in removed:
+            continue
+        width = r - x
+        for m, j, left, top, right, bottom in columns:
+            if abs(top - b) > 0.4 * width or max(abs(x - left), abs(r - right)) > 0.25 * width:
+                continue
+            if k != m and (len(blocks[m].lines) > 1 or bottom > block.xyxy[3]):
+                continue
+            if (m, j) in removed or (m, j) in joined:
+                continue
+            # Require a single thin, central stroke all the way through
+            # the break. A white gutter or a bubble edge rules out a join.
+            margin = max(1, width // 8)
+            ink = img[min(b, top) - margin : max(b, top) + margin, x:r, 1] < 128
+            active = np.flatnonzero(ink.any(axis=0))
+            if not active.size or not ink.any(axis=1).all() or active[-1] - active[0] >= 0.25 * width:
+                continue
+            if abs(active.mean() - width / 2) > width / 5:
+                continue
+            block.lines[i] = _rectangle([min(x, left), y, max(r, right), bottom])
+            joined.add((k, i))
+            removed.add((m, j))
+            break
+    if removed:
+        for k, block in enumerate(blocks):
+            block.lines = [line for i, line in enumerate(block.lines) if (k, i) not in removed]
+        blocks[:] = [block for block in blocks if block.lines]
 
 
 def refine_lines(blocks, boxes, scores, probabilities, scale, img):
@@ -144,4 +196,5 @@ def refine_lines(blocks, boxes, scores, probabilities, scale, img):
         added.append(TextBlock(rect, [_rectangle(rect)], vertical=h > w, font_size=min(w, h), language="ja"))
         low = np.vstack((low, [x, y]))
         high = np.vstack((high, [r, b]))
+    _join_broken_columns(result, occupied, img)
     return sort_textblk_list(result + added, width, height) if added else result

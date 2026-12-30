@@ -144,7 +144,7 @@ class MangaPageOcr:
         from PIL import Image
 
         if self.fast:
-            from mokuro.fast_crops import line_bounds, recognition_crop, trim_ornament
+            from mokuro.fast_crops import bubble_crop, line_bounds, recognition_crop, trim_ornament
             from mokuro.fast_ocr import MODEL
 
             result["ocr_model"] = MODEL
@@ -163,6 +163,15 @@ class MangaPageOcr:
 
             lines = blk.lines_array()
             if self.fast:
+                bubble = bubble_crop(img, lines, blk)
+                if bubble is not None:
+                    x, y, r, b = result_blk["box"]
+                    result_blk["lines_coords"].append([[x, y], [r, y], [r, b], [x, b]])
+                    result_blk["lines"].append("")
+                    crops.append(Image.fromarray(bubble))
+                    destinations.append((result_blk["lines"], 0))
+                    result["blocks"].append(result_blk)
+                    continue
                 bounds = line_bounds(img, lines)
             for line_idx, line in enumerate(lines):
                 if blk.vertical:

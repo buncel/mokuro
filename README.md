@@ -237,19 +237,27 @@ punctuation-only regions and one false detection. The comparison ignored
 punctuation, normalized character width and treated wavy prolongation marks as
 long vowels. Kana size and voicing counted.
 
-| Matches to the panel wording | Original | Fast at `4e1defbc` | Fast with crop adjustments |
-| --- | ---: | ---: | ---: |
-| Speech and thought bubbles | 48/50 | 48/50 | 49/50 |
-| Other detected text | 52/71 | 60/71 | 71/71 |
-| Character error rate | 39/604 (6.5%) | 27/604 (4.5%) | 1/604 (0.17%) |
+| Matches to the panel wording | Original | Fast at `4e1defbc` | Fast at `8755dcf` | Fast now |
+| --- | ---: | ---: | ---: | ---: |
+| Speech and thought bubbles | 48/50 | 48/50 | 49/50 | 50/50 |
+| Other detected text | 52/71 | 60/71 | 71/71 | 71/71 |
+| Character error rate | 39/604 (6.5%) | 27/604 (4.5%) | 1/604 (0.17%) | 0/604 |
 
 The same six pages guided the adjustments. This is a regression check on
 those pages, with no independent human verification. It does not measure
-undetected text or predict accuracy on other books. One kana size still
-differs from the reference (`奴だなぁ` versus `奴だなあ`).
+undetected text or predict accuracy on other books. The last kana size mismatch
+changed from `奴だなぁ` to the printed `奴だなあ`.
 See the [examples, timings and review command](benchmarks/cpu/README.md#fast-recognition-accuracy).
 
-We also tested 1,440 labeled crops from different manga pages. On the 576
+The [speech bubble benchmark](benchmarks/cpu/README.md#speech-bubble-accuracy)
+checks complete dialogue on 56 manga pages, 11 colour comic pages and a
+separate set of 538 dialogue crops. Compared with `8755dcf`, exact wording
+rose from 218 to 223 of 226 regions on the original manga pages. On the
+16 pages held back from tuning, 79 of 82 became 80 of 82. Horizontal
+dialogue in the colour comic stayed at 43 of 53. Printed dialogue improved
+on the crops, while one handwritten reading got worse.
+
+An earlier check used 1,440 labeled crops from different manga pages. On the 576
 held back for the final comparison, the normalized character error rate
 fell from 18.08% to 16.64%. Six readings got worse. The [external manga
 check](benchmarks/cpu/README.md#external-manga-check) covers the data split,

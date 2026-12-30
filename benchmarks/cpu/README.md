@@ -34,6 +34,138 @@ were cached for both. Each fresh run started without page results.
 python benchmarks/ocr.py /path/to/3e8dfece --force-cpu --both-fast --runs 5
 ```
 
+## Speech bubble accuracy
+
+Fast mode now keeps small voicing marks at the edge of a vertical column,
+reads crowded Japanese columns together when they risk duplicating furigana,
+and rejoins a split column when a narrow central stroke spans the break.
+It also drops an enclosing detection that repeats the same columns. A group
+read in one pass has one exported rectangle and one text entry. No second
+recognition pass or vocabulary substitutions are involved.
+
+### Complete pages
+
+We compared fresh CPU runs against `8755dcf`. The first sample uses
+[ブラックジャックによろしく by 佐藤秀峰](https://www.densho810.com/free/),
+Japanese volume 1. The 40 development pages are PDF pages 7–14 and every
+sixth page from 16 through 202. A further 16 pages, every twelfth page from
+19 through 199, were held back until the changes were selected. Twelve of
+the 56 pages had no scored dialogue. They still count for timing.
+
+We also checked the 11 story pages of David Revoy's
+[Pepper&Carrot, episode 39](https://www.peppercarrot.com/ja/webcomic/ep39_The-Tavern.html),
+Japanese translation by guruguru. This separate check covers horizontal
+Japanese in a colour webcomic. It includes connected bubbles and bold
+lettering. We excluded singing, sound effects, text outside bubbles and
+punctuation-only reactions.
+
+| Page set | Dialogue regions | Exact before | Exact after |
+| --- | ---: | ---: | ---: |
+| Volume 1, original 1414 px, development | 144 | 139 | 143 |
+| Volume 1, original 1414 px, held out | 82 | 79 | 80 |
+| Same volume, 1000 px, development | 144 | 139 | 143 |
+| Same volume, 1000 px, held out | 82 | 78 | 79 |
+| Same volume, 720 px, development | 144 | 139 | 143 |
+| Same volume, 720 px, held out | 82 | 79 | 80 |
+| Colour webcomic, original 1200 px, horizontal | 53 | 43 | 43 |
+
+The smaller JPEGs reuse the same 226 references. Each width gained five
+exact readings and lost none. At original size, fixes included ムタ → ムダ,
+reading 斉藤 without inserting its pronunciation, and removing an entire
+repeated sentence on held-out page 139. The three remaining errors include
+reading 瘤 as 溜 and two long vowel marks. A long dash can be ambiguous.
+Horizontal dialogue still has row merging and reading order errors.
+
+The [scorer](bubbles.py) checks the entire wording in export order using
+line centres inside the annotated rectangles. A missed region scores as
+empty. Extra lines inside a region count against it. Text outside the
+rectangles does not affect the score. Connected lobes can form one dialogue
+region. [Normalization](review.py) ignores punctuation and whitespace,
+normalizes character width and treats wavy prolongation marks as long vowels.
+It preserves small kana and voicing marks. References were visually
+transcribed by AI and have no independent human verification. The two CSVs
+store only page numbers, rectangles and SHA-256 digests of the normalized
+words. They allow reproducible exact scores without publishing page images
+or transcripts. Two titles cannot establish accuracy across all manga.
+
+### Dialogue crops from other pages
+
+The `dialogue` split uses all 538 general-rated dialogue crops from the
+135 remaining page IDs in the pinned [JMangaBench Read](https://github.com/muscgab/JMangaBench_Read)
+sample pool that have dialogue. It excludes every page used in the 1,440
+earlier selections across both datasets. Multiple replies on a page count
+separately. We used these crops only for evaluation. There are 514 vertical,
+15 horizontal and 9 square crops. Published references vary in review status.
+Only 80 have the dataset's gold flag.
+
+| Dialogue sample | Exact before | Exact after | Character edits before | Character edits after |
+| --- | ---: | ---: | ---: | ---: |
+| Printed, 435 | 385 | 391 | 171 | 148 |
+| Non-printed, 103 | 48 | 47 | 177 | 178 |
+| All, 5,549 normalized characters | 433 | 438 | 348 (6.27%) | 326 (5.87%) |
+| Including punctuation, 6,421 characters | 353 | 358 | 618 (9.62%) | 591 (9.20%) |
+
+Seven readings improved by edit distance and one got worse. Handwritten
+ごめん became ごめめ on `11306597_3`. On the 80 gold crops, exact matches
+stayed at 42 and edits fell from 118 to 116. These are custom sheet tests
+using the procedure below, outside the official benchmark protocol.
+
+### Reproduce the dialogue checks
+
+Install `pymupdf` for PDF extraction. Download and unpack the
+[volume 1 Japanese PDF](https://www.densho810.com/free/dl/001bj.zip).
+Run in Bash from the candidate checkout, with the fast dependencies available
+in both checkouts. Use a fresh work directory per width. Adding `--width 720`
+or `--width 1000` to the preparation step uses area downsampling and JPEG
+quality 85.
+
+```bash
+work=$(mktemp -d)
+python -m benchmarks.cpu.bubbles --pdf /path/to/001bj.pdf --prepare "$work/pages"
+flags=(--fast --force_cpu --region_masks --no_cache --disable_confirmation)
+compare_pages() {
+    cp -R "$work/pages" "$work/before"
+    (cd /path/to/8755dcf && python -m mokuro "$work/before" "${flags[@]}") &&
+    python -m mokuro "$work/pages" "${flags[@]}" &&
+    python -m benchmarks.cpu.bubbles --compare "$work/before.mokuro" "$work/pages.mokuro" "$@"
+}
+compare_pages
+```
+
+For the horizontal check, keep the function and flags above. Download
+the original Japanese web JPEGs and verify the combined checksum.
+
+```bash
+work=$(mktemp -d)
+mkdir "$work/pages"
+url=https://www.peppercarrot.com/0_sources/ep39_The-Tavern/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E39P
+for n in {01..11}; do
+    curl -fLsS "$url$n.jpg" -o "$work/pages/$n.jpg" || break
+done
+digest=a7dd1a1f4a60c069504bd1fcda2179066648eb75ec664fdfaaadd9ad097bb4d1
+[[ $(cat "$work/pages"/*.jpg | sha256sum) == "$digest  -" ]] && compare_pages --horizontal
+```
+
+For the 538 crops, follow the [external check](#external-manga-check) with
+`--split dialogue` on both calls to `benchmarks.cpu.manga` and use `8755dcf`
+as the baseline. The final sheet contains ten labelled cells.
+
+### End-to-end CPU speed
+
+Three alternating pairs on nine Xeon Platinum 8573C vCPUs with ONNX
+Runtime 1.32.0 included startup, fresh recognition and all exports. Model
+weights and derived graphs were cached. Times below are median wall seconds
+per page. The ranges overlap, so small speed differences are inconclusive.
+
+| Input | Before | After |
+| --- | ---: | ---: |
+| Volume 1, 56 original pages | 0.393 | 0.365 |
+| Bundled JPEG, WebP and AVIF, 18 files | 0.605 | 0.570 |
+| Colour comic, 11 story pages | 0.937 | 0.882 |
+
+Only the sampled manga volume averaged under half a second per page.
+Different layouts can change the number of text regions per page.
+
 ## External manga check
 
 We sampled 960 [JMangaBench Read](https://huggingface.co/datasets/muscgab/JMangaBench_Read)
@@ -136,8 +268,9 @@ distance increases on any scored line. Without `--review-sample`, comparing
 two fast checkouts still requires identical output. The reference,
 [normalization and limitations](../../README.md#reading-accuracy-on-the-sample-pages)
 apply only to these six pages, which also informed the crop adjustments.
-Twelve of the 13 incorrect readings now match. The other 108 scored lines
-remained correct. Punctuation can still differ, including a missing ellipsis
+At `8755dcf`, twelve of the 13 incorrect readings matched. The later
+speech bubble changes fixed the final kana, bringing the sample to 121 of
+121 matching lines. Punctuation can still differ, including a missing ellipsis
 after ネズミ算式.
 
 ### Timing the crop adjustments

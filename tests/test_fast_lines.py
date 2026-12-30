@@ -110,3 +110,21 @@ def test_tilted_columns_overlapping_only_in_projection_are_preserved():
     assert result[0].lines == lines
     result = refine([block([10, 10, 60, 190], [lines[1]]), block([10, 10, 58, 189], [lines[0], lines[2]])])
     assert len(result) == 2
+
+
+def test_duplicate_enclosing_short_final_column():
+    box = [20, 10, 70, 110]
+    lines = [rect(50, 10, 70, 110), rect(20, 10, 40, 41)]
+    assert [b.lines for b in refine([block(box), block(box, lines)])] == [lines]
+
+
+@pytest.mark.parametrize("stroke,join", [(None, False), (40, False), (49, True)])
+def test_rejoin_split_column_only_with_centered_continuous_stroke(stroke, join):
+    lines = [rect(40, 10, 60, 52), rect(10, 10, 30, 110)]
+    blocks = [block([10, 10, 60, 125], lines), block([40, 57, 60, 96])]
+    page = np.full((150, 100, 3), 255, np.uint8)
+    if stroke is not None:
+        page[38:70, stroke : stroke + 2] = 0
+    result = refine_lines(blocks, [], [], None, (1, 1), page)
+    assert len(result) == (1 if join else 2)
+    assert result[0].lines[0] == rect(40, 10, 60, 96 if join else 52)

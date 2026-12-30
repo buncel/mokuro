@@ -1,4 +1,4 @@
-"""Refine the pixels sent to fast OCR without changing page or line coordinates."""
+"""Choose source regions for fast OCR."""
 
 import cv2
 import numpy as np
@@ -170,6 +170,45 @@ def line_bounds(img, lines):
     return bounds
 
 
+def bubble_crop(img, lines, block):
+    """Read crowded vertical columns together when splitting can duplicate kana."""
+    if not block.vertical or not 2 <= len(lines) <= 5 or block.language != "ja":
+        return None
+    size = block.font_size
+    x, y, r, b = map(int, block.xyxy)
+    w, h = r - x, b - y
+    if size < 6 or min(w, h) <= 0 or w * h > 30 * size**2 or h > 9 * size or w > 1.6 * size * len(lines):
+        return None
+    low, high = lines.min(1), lines.max(1)
+    # These columns must share a start and occupy one compact block.
+    if np.ptp(low[:, 1]) > size or low[:, 1].max() >= high[:, 1].min():
+        return None
+    if np.max(abs(lines[:, 0, 0] - lines[:, 3, 0])) > 0.25 * size:
+        return None
+    # A block can include another column that has its own detection.
+    # Do not read it again, or reach across a gap between bubbles.
+    if low[:, 0].min() - x > 0.5 * size or r - high[:, 0].max() > 0.5 * size:
+        return None
+    if w * h > 2 * (high - low).prod(1).sum():
+        return None
+
+    # Japanese columns normally run right to left. Read the group once
+    # if their order is reversed or their interiors overlap. With a short
+    # pair or a narrow ruby column, even touching edges can pick up kana.
+    left = lines[:, [0, 3], 0].mean(1)
+    right = lines[:, [1, 2], 0].mean(1)
+    order = np.argsort(-(left + right))
+    gaps = left[order[:-1]] - right[order[1:]]
+    close = (len(lines) == 2 and h <= 3 * size) or min(right - left) < 0.7 * size
+    in_order = np.all(np.diff(order) > 0)
+    overlap = 0 if close else 0.2 * size
+    if gaps.max() > 0.7 * size or (in_order and gaps.min() > -overlap):
+        return None
+    if x < 0 or y < 0 or r >= img.shape[1] or b >= img.shape[0]:
+        return None
+    return img[y : b + 1, x : r + 1]
+
+
 def recognition_crop(img, bounds, index, line, block, mask, text_height):
     """Return an upright replacement or None to keep the usual transformed crop."""
     x, y, r, b = bounds[index]
@@ -214,7 +253,27 @@ def recognition_crop(img, bounds, index, line, block, mask, text_height):
         return cv2.resize(crop, (text_height, max(1, int(text_height * crop.shape[0] / crop.shape[1]))))
     # Tight, small type in adjacent columns loses detail in a second
     # resize. Keep the transform for short, isolated or rotated lettering.
-    if len(bounds) > 1 and 6 <= w <= 32 and 2.5 * w <= h <= 13 * w and tilt <= 1:
+    if len(bounds) > 1 and 6 <= w <= 32 and 2.5 * w <= h <= 13 * w and tilt <= min(3, round(w / 8)):
+        # A tight column can leave dakuten just outside the right edge.
+        # Stop before the next column, even if it also contains black ink.
+        margin = round(0.15 * w)
+        end = min(r + margin, img.shape[1] - 1)
+        for i, (left, top, right, bottom) in enumerate(bounds):
+            if i == index or y >= bottom or top >= b:
+                continue
+            if tilt > 1 and left <= r and right >= x:
+                return None  # Keep the perspective transform for touching columns.
+            if right > r:
+                end = min(end, left - 1)
+        if end > r:
+            strip = img[y : b + 1, r : end + 1, 1] < 128
+            # On skewed columns the rectangular bounds already include
+            # extra ink. Allow only a blank pixel of padding there.
+            if tilt > 1:
+                if not strip[:, 1].any():
+                    r += 1
+            elif end == r + margin and strip[:, 0].any() and strip[:, 1:].any():
+                r = end
         return img[y : b + 1, x : r + 1]
     if w > 32 and h >= 2 * w and tilt <= 0.12 * w:
         top = max(0, y - round(w * 0.22))
