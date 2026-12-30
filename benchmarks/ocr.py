@@ -50,7 +50,12 @@ def main():
     parser.add_argument("--force-cpu", action="store_true")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--fast", action="store_true", help="Compare the optional CPU recognizer with the original")
-    modes.add_argument("--both-fast", action="store_true", help="Use --fast on both checkouts and require equal output")
+    modes.add_argument("--both-fast", action="store_true", help="Use --fast on both checkouts")
+    parser.add_argument(
+        "--review-sample",
+        action="store_true",
+        help="Compare wording against the reviewed JPEGs and fail on any line with more character errors",
+    )
     modes.add_argument("--model", help="Hugging Face model ID or absolute path to the model")
     masks = parser.add_mutually_exclusive_group()
     masks.add_argument("--region-masks", action="store_true", help="Use region masks on the fast candidate only")
@@ -62,6 +67,8 @@ def main():
         args.both_fast = True
     if args.region_masks and not (args.both_fast or args.fast):
         parser.error("--region-masks requires --both-fast or --fast")
+    if args.review_sample and not args.both_fast:
+        parser.error("--review-sample requires --both-fast or --both-region-masks")
     if args.runs < 1:
         parser.error("--runs must be positive")
     options = ["--force_cpu"] if args.force_cpu else []
@@ -91,7 +98,7 @@ def main():
                         raise RuntimeError(f"{name} {mode} is inconsistent with its first run")
                     timings[mode][name].append(elapsed)
 
-    if args.both_fast and outputs["baseline"] != outputs["candidate"]:
+    if args.both_fast and not args.review_sample and outputs["baseline"] != outputs["candidate"]:
         raise RuntimeError("Fast page data changed")
     geometry, original = split_output(outputs["baseline"])
     new_geometry, updated = split_output(outputs["candidate"])
@@ -99,7 +106,14 @@ def main():
         raise RuntimeError("Page order, detection or geometry changed")
     changed = sum(a != b for a, b in zip(original, updated, strict=True))
     print(f"Identical geometry on {len(geometry)} pages, {changed}/{len(original)} lines differ")
-    if changed and not args.fast:
+    if args.review_sample:
+        if __package__:
+            from .cpu.review import review
+        else:
+            from cpu.review import review
+
+        review(geometry, original, updated)
+    elif changed and not args.fast:
         raise RuntimeError("Default recognition output changed")
     for mode, times in timings.items():
         before, after = median(times["baseline"]), median(times["candidate"])

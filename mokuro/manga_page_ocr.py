@@ -37,11 +37,18 @@ def _device(force_cpu, fast):
 
 
 def _onnx_detector(region_masks=False, *, parallel_pages=False):
+    from concurrent.futures import ThreadPoolExecutor
+
     from mokuro.cache import cache
-    from mokuro.onnx_detector import OnnxPageDetector, load_detector
+
+    # Check the 95 MB detector while importing NumPy and OpenCV on cold
+    # starts. Still wait for verification before opening either graph.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        detector = pool.submit(lambda: cache.comic_text_detector_onnx)
+        from mokuro.onnx_detector import OnnxPageDetector, load_detector
 
     try:
-        path = cache.comic_text_detector_onnx
+        path = detector.result()
     except (OSError, ValueError) as exc:
         # A failed download should never trigger a second download, especially offline.
         if not cache.torch_detector_path.is_file():
@@ -137,6 +144,7 @@ class MangaPageOcr:
         from PIL import Image
 
         if self.fast:
+            from mokuro.fast_crops import line_bounds, recognition_crop, trim_ornament
             from mokuro.fast_ocr import MODEL
 
             result["ocr_model"] = MODEL
@@ -153,7 +161,10 @@ class MangaPageOcr:
                 "lines": [],
             }
 
-            for line_idx, line in enumerate(blk.lines_array()):
+            lines = blk.lines_array()
+            if self.fast:
+                bounds = line_bounds(img, lines)
+            for line_idx, line in enumerate(lines):
                 if blk.vertical:
                     max_ratio = self.max_ratio_vert
                 else:
@@ -167,13 +178,24 @@ class MangaPageOcr:
                     textheight=self.text_height,
                     max_ratio=max_ratio,
                     anchor_window=self.anchor_window,
+                    fast=self.fast,
                 )
 
                 result_blk["lines_coords"].append(line.tolist())
                 result_blk["lines"].append("")
-                for line_crop in line_crops:
+                if self.fast and len(line_crops) == 1:
+                    replacement = recognition_crop(
+                        img, bounds, line_idx, line, blk, getattr(mask_refined, "raw", None), self.text_height
+                    )
+                    if replacement is not None:
+                        crops.append(Image.fromarray(replacement))
+                        destinations.append((result_blk["lines"], line_idx))
+                        continue
+                for part, line_crop in enumerate(line_crops):
                     if blk.vertical:
                         line_crop = cv2.rotate(line_crop, cv2.ROTATE_90_CLOCKWISE)
+                        if self.fast and part == 0 and len(line_crops) > 1:
+                            line_crop = trim_ornament(line_crop)
                     crops.append(Image.fromarray(line_crop))
                     destinations.append((result_blk["lines"], line_idx))
 
@@ -226,7 +248,7 @@ class MangaPageOcr:
         return recognize_batch(self.mocr, crops)
 
     @staticmethod
-    def split_into_chunks(img, mask_refined, blk, line_idx, textheight, max_ratio=16, anchor_window=2):
+    def split_into_chunks(img, mask_refined, blk, line_idx, textheight, max_ratio=16, anchor_window=2, *, fast=False):
         line_crop = blk.get_transformed_region(img, line_idx, textheight)
 
         h, w, *_ = line_crop.shape
@@ -242,29 +264,35 @@ class MangaPageOcr:
             offsets = np.arange(2 * textheight) - (textheight - 0.5)
             k = np.exp(-(offsets**2) / (2 * (textheight / 8) ** 2))
 
-            if callable(mask_refined):
-                mask_refined = mask_refined()
-            line_mask = blk.get_transformed_region(mask_refined, line_idx, textheight)
             num_chunks = int(np.ceil(ratio / max_ratio))
-
             anchors = np.linspace(0, w, num_chunks + 1)[1:-1]
-
-            line_density = line_mask.sum(axis=0)
-            line_density = np.convolve(line_density, k, "same")
-            # Only the argmin matters. Scaling by the maximum would also
-            # divide by zero for empty masks.
             anchor_window *= textheight
 
-            cut_points = []
-            for anchor in anchors:
-                anchor = int(anchor)
+            def cuts(mask):
+                density = np.convolve(mask.sum(axis=0), k, "same")
+                points = []
+                for anchor in anchors:
+                    n0 = max(0, int(anchor) - anchor_window // 2)
+                    n1 = min(w, int(anchor) + anchor_window // 2)
+                    points.append(n0 + density[n0:n1].argmin())
+                return points
 
-                n0 = np.clip(anchor - anchor_window // 2, 0, w)
-                n1 = np.clip(anchor + anchor_window // 2, 0, w)
+            if fast and blk.vertical and line_crop.ndim == 3:
+                # On plain paper, require a full-width white gap at every
+                # proposed cut. Otherwise use the usual refined mask.
+                ink = line_crop.min(axis=2) < 192
+                points = cuts(ink)
+                gap = max(1, textheight // 32)
+                if all(
+                    textheight <= p <= w - textheight
+                    and not ink[:, p - gap : p + gap].any()
+                    and ink[:, p - textheight : p].any()
+                    and ink[:, p : p + textheight].any()
+                    for p in points
+                ):
+                    return np.split(line_crop, points, axis=1), points
 
-                p = line_density[n0:n1].argmin()
-                p += n0
-
-                cut_points.append(p)
-
+            if callable(mask_refined):
+                mask_refined = mask_refined()
+            cut_points = cuts(blk.get_transformed_region(mask_refined, line_idx, textheight))
             return np.split(line_crop, cut_points, axis=1), cut_points

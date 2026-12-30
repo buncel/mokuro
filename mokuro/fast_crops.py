@@ -1,0 +1,198 @@
+"""Refine the pixels sent to fast OCR without changing page or line coordinates."""
+
+import cv2
+import numpy as np
+
+
+def trim_ornament(crop):
+    """Skip an isolated cluster of filled dots leading a long caption."""
+    width = crop.shape[1]
+    if width < 24 or len(crop) < 3 * width:
+        return crop
+    cell = crop[:width, :, 1]
+    gap = max(2, width // 16)
+    if cell[-gap:].min() < 192 or cell[0].min() < 192:
+        return crop
+    # A decorative imprint can be mistaken for a duplicate first kanji.
+    # Reject strokes, hollow symbols, and rows of punctuation.
+    _, _, stats, _ = cv2.connectedComponentsWithStats((cell < 128).astype(np.uint8))
+    dots = stats[1:]
+    if len(dots) < 4:
+        return crop
+    for _, _, w, h, area in dots:
+        if min(w, h) < width / 8 or not 0.65 * w <= h <= 1.55 * w or not 0.6 * w * h <= area <= 0.9 * w * h:
+            return crop
+    areas = sorted(dots[:, cv2.CC_STAT_AREA])
+    if areas[-1] < 3 * areas[-2]:
+        return crop
+    return crop[width:]
+
+
+def _circled_text(img, x, y, right, bottom):
+    """Isolate a row of reversed glyphs such as white kana in black circles."""
+    w, h = right - x, bottom - y
+    if w < 0.75 * h or w < 24:
+        return None
+
+    # Work at source resolution. The detected line can clip the outer disks,
+    # while the detector's generic padding can include part of a larger title.
+    pad = min(h // 2, w // 3)
+    left, top = max(0, x - pad), max(0, y - pad)
+    gray = cv2.cvtColor(img[top : bottom + pad + 1, left : right + pad + 1], cv2.COLOR_BGR2GRAY)
+    dark = cv2.threshold(gray, 105, 255, cv2.THRESH_BINARY_INV)[1]
+    contours, tree = cv2.findContours(dark, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    circles = []
+    for i, contour in enumerate(contours):
+        if tree[0, i, 2] < 0:  # No enclosed foreground glyph.
+            continue
+        u, v, a, b = cv2.boundingRect(contour)
+        if min(a, b) < max(10, 0.12 * h) or not 0.75 * b <= a <= 1.33 * b:
+            continue
+        if not x <= left + u + a / 2 <= right or abs(top + v + b / 2 - y - h / 2) > 0.25 * h:
+            continue
+        # A filled disk covers about pi/4 of its bounding rectangle.
+        if 0.60 * a * b <= cv2.contourArea(contour) <= 0.86 * a * b:
+            circles.append((u, v, a, b))
+
+    if len(circles) < 3:
+        return None
+    circles.sort()
+    start, row, width, height = circles[0]
+    end = start + width
+    for u, v, a, b in circles[1:]:
+        if not 0.7 * height <= b <= 1.35 * height or abs(v + b / 2 - row - height / 2) > 0.3 * height:
+            return None
+        if not -0.1 * height <= u - end <= 0.6 * height:
+            return None
+        end = u + a
+    if end - start < w / 2:
+        return None
+    lo = min(v for _, v, _, _ in circles)
+    hi = max(v + b for _, v, _, b in circles)
+    return cv2.bitwise_not(gray[lo:hi, start:end])
+
+
+def _border_height(img, x, y, width):
+    """Find a bubble edge entering the first character cell from outside."""
+    if min(x, y) < width or not np.any(img[y, x : x + width, 1] < 128):
+        return 0
+    ink = img[y - width : y + width, x - width : x + 2 * width, 1] < 128
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8))
+    cell = labels[width:, width : 2 * width + 1]
+    # Only remove a single continuous stroke that extends far outside the
+    # crop in BOTH directions, then leaves a clear gap before the lettering.
+    label = cell[0, cell[0] != 0][0]
+    _, top, w, h, _ = stats[label]
+    if w < width * 1.5 or h < width or top > width / 2:
+        return 0
+    end = np.flatnonzero((cell == label).any(axis=1))[-1] + 1
+    if not width / 4 < end <= width - 2 or cell[end : end + 2].any():
+        return 0
+    if ((cell[:end] != 0) & (cell[:end] != label)).any():
+        return 0
+    return int(end)
+
+
+def _vertical(img, bounds, index, box, line, mask):
+    x, y, right, bottom = bounds[index]
+    w, h = right - x, bottom - y
+    if w < 6 or h < w or h > 13 * w or abs(line[0, 0] - line[3, 0]) > 0.3 * w:
+        return None
+    left, top, end, _ = box
+    top = max(0, int(top))
+    margin = max(1, round(w / 10))
+    if len(bounds) > 1:
+        # A wide detection sometimes includes both neighboring columns. Trim
+        # only if both narrower lines overlap it for most of its length.
+        a, b = x, right
+        for u, v, r, s in bounds:
+            if r - u >= w * 0.75 or min(bottom, s) - max(y, v) < h / 2:
+                continue
+            if u < x < r:
+                a = max(a, r)
+            if u < right < r:
+                b = min(b, u)
+        if x < a < b < right and b - a >= w * 0.4:
+            return img[y : bottom + 1, a : b + 1]
+
+        if y == top and h >= 2 * w:
+            cut = _border_height(img, x, y, w)
+            if cut:
+                return img[y + cut : bottom + 1, x : right + 1]
+
+        # Restore a clipped start only inside a text block, with a neighboring
+        # column near the top and ink in the missing portion of this column.
+        if not (0.5 * w <= y - top <= 1.75 * w and h >= 2 * w):
+            return None
+        if not any(r <= x and v - top <= 0.5 * w for _, v, r, _ in bounds):
+            return None
+        if not 0.10 <= np.mean(img[top:y, x:right, 1] < 128) <= 0.45:
+            return None
+        y = max(0, top - 1)
+        bottom += 1
+    elif h >= 2 * w and abs(line[0, 0] - line[3, 0]) >= 0.05 * w:
+        # Check a tilted caption for text continuing into the drawing.
+        # First reject whitespace and solid backgrounds without running the
+        # on-demand mask head. Never follow a gap into another caption.
+        if mask is None or bottom + w > img.shape[0]:
+            return None
+        center = slice(x + w // 6, right - w // 6)
+        band = img[bottom : bottom + w, center, 1]
+        if any(not 0.05 <= np.mean(section < 128) <= 0.45 for section in np.array_split(band, 2)):
+            return None
+        strip = mask[bottom : bottom + 3 * w, center]
+        active = np.flatnonzero(strip.max(axis=1) > 127)
+        if not len(active) or active[0] > w / 3:
+            return None
+        gaps = np.flatnonzero(np.diff(active) > w / 2)
+        length = active[gaps[0]] if len(gaps) else active[-1]
+        if length < w:
+            return None
+        bottom += int(length) + w // 3
+    elif left < x and right < end and end - left < 1.8 * w and h >= 2 * w:
+        # Small side marks such as dakuten can fall just outside a tight line.
+        if not np.any(img[y : bottom + 1, right - 1 : right + margin + 1, 1] < 128):
+            return None
+        y = max(0, y - margin)
+        bottom += margin
+    else:
+        return None
+    return img[y : bottom + 1, max(0, x - margin) : right + margin + 1]
+
+
+def line_bounds(img, lines):
+    height, width = img.shape[:2]
+    bounds = []
+    for line in lines:
+        x, y = line.min(axis=0).astype(int)
+        right, bottom = line.max(axis=0).astype(int)
+        bounds.append((max(0, int(x)), max(0, int(y)), min(width - 1, int(right)), min(height - 1, int(bottom))))
+    return bounds
+
+
+def recognition_crop(img, bounds, index, line, block, mask, text_height):
+    """Return an upright replacement or None to keep the usual transformed crop."""
+    x, y, r, b = bounds[index]
+    w, h = r - x, b - y
+    # Leave steeply rotated lines to the usual perspective transform.
+    # Bound contour and connected-component work on high resolution scans.
+    if min(w, h) < 4 or w * h > 1_000_000:
+        return None
+    if not block.vertical:
+        if abs(line[1, 1] - line[0, 1]) > 0.25 * h:
+            return None
+        circles = _circled_text(img, x, y, r, b)
+        if circles is not None:
+            return circles
+        # Generic horizontal padding can pick up framing rules or an
+        # adjacent line when the block contains several font sizes.
+        if w >= 6 * h:
+            return img[y : b + 1, x : r + 1]
+        if w >= 3 * h and len(bounds) > 1 and block.font_size > 1.5 * h:
+            pad = round(h / 10)
+            return img[y : b + 1, max(0, x - pad) : r + pad + 1]
+        return None
+    crop = _vertical(img, bounds, index, block.xyxy, line, mask)
+    if crop is None:
+        return None
+    return cv2.resize(crop, (text_height, max(1, int(text_height * crop.shape[0] / crop.shape[1]))))

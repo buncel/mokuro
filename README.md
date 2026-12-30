@@ -153,7 +153,7 @@ mokuro /path/to/volume --fast --force_cpu --region_masks
 ```
 
 This keeps the full 1024 px detector input and computes a segmentation mask
-only where grouping or splitting needs it. The first run splits the verified
+where grouping, crop adjustment or splitting needs it. The first run splits the verified
 ONNX export into two cached models and removes inactive channels. Conversion
 took 1.3 seconds and 35 MB of additional disk space on the test machine.
 Upgrading leaves the older region models intact. Mokuro can still use them
@@ -167,7 +167,7 @@ The larger pool used about 3 GB of RAM in our tests. Set `--batch_size=2`
 to keep the one-page lookahead and limit recognition to two crops at once.
 Omit `--region_masks` to keep the original fast detector.
 
-On a shared nine-vCPU Xeon, the complete command took a median of **0.64 s
+At `4e1defbc` on a shared nine-vCPU Xeon, the complete command took a median of **0.64 s
 per page** for one 18-file volume and **0.93 s per page** for six JPEGs.
 The larger test uses the same six pages in three formats. Model files were
 already prepared and each run did fresh OCR. The outputs matched the prior
@@ -223,22 +223,29 @@ already downloaded. Other hardware and page layouts may give different results.
 
 ### Reading accuracy on the sample pages
 
-The two modes produced different strings in 24 of 125 regions. A separate AI
-visual review compared both with the printed Japanese on the six JPEG pages.
-It scored 121 detected lines containing words or digits, excluding three
+Fast mode now adjusts the pixels sent to recognition for clipped columns,
+bubble borders and white letters inside dark circles. It keeps the detected
+coordinates and runs the recognizer once per crop. Cached pages keep their
+existing text. To try the changes, use a fresh copy of a volume or add
+`--no_cache` if you are willing to replace the saved OCR and any manual edits.
+
+An AI visual review compared readings with the printed Japanese on the six
+bundled JPEG pages. It scored 121 detected lines containing words or digits, excluding three
 punctuation-only regions and one false detection. The comparison ignored
 punctuation, normalized character width and treated wavy prolongation marks as
 long vowels. Kana size and voicing counted.
 
-| Matches to the panel wording | Original | Fast |
-| --- | ---: | ---: |
-| Speech and thought bubbles | 48/50 | 48/50 |
-| Other detected text | 52/71 | 60/71 |
-| Character error rate | 39/604 (6.5%) | 27/604 (4.5%) |
+| Matches to the panel wording | Original | Fast at `4e1defbc` | Fast with crop adjustments |
+| --- | ---: | ---: | ---: |
+| Speech and thought bubbles | 48/50 | 48/50 | 49/50 |
+| Other detected text | 52/71 | 60/71 | 71/71 |
+| Character error rate | 39/604 (6.5%) | 27/604 (4.5%) | 1/604 (0.17%) |
 
-The reference is an AI reading of a small sample without independent human
-verification. Entirely missed text is outside this score. Check stylized
-titles, small lettering and lines that extend past their detection boxes.
+The same six pages guided the adjustments. This is a regression check on
+those pages, with no independent human verification. It does not measure
+undetected text or predict accuracy on other books. One kana size still
+differs from the reference (`奴だなぁ` versus `奴だなあ`).
+See the [examples, timings and review command](benchmarks/cpu/README.md#fast-recognition-accuracy).
 
 ## Other options
 

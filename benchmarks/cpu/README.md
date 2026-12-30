@@ -34,6 +34,67 @@ were cached for both. Each fresh run started without page results.
 python benchmarks/ocr.py /path/to/3e8dfece --force-cpu --both-fast --runs 5
 ```
 
+## Fast recognition accuracy
+
+Fast mode now uses the source image to recover missing strokes at the
+edges of detected lines. It can isolate white glyphs inside black disks,
+remove a connected speech bubble border, and recover clipped characters
+from adjacent columns or a short continuation of the segmentation mask.
+The detector still supplies the exported line coordinates. These changes
+affect only the pixels passed to recognition. They add no second OCR pass
+and use no dictionary or text replacements.
+
+| Image | Earlier fast reading | Updated reading | What changed |
+| --- | --- | --- | --- |
+| 000b.jpg | ２０２０ | ダイアリー | Isolated the row of disks and inverted it |
+| 001a.jpg | ツドの下なら | ベッドの下なら | Recovered ink above the column |
+| 001a.jpg | すごいのハッ | すごいのハッケン！！ | Followed the mask past the end of a tilted line |
+| 002a.jpg | ふってか | ってか | Removed a connected border stroke |
+| 002a.jpg | おてかけ？ | おでかけ？ | Included the dakuten at the right edge |
+
+For long vertical captions the splitter first looks for a white gap across
+the full width of the crop, with ink on both sides. If any split lacks
+such a gap, it refines the usual mask. This avoided a full-page mask on
+`000b.jpg`. The first crop also excludes an isolated cluster of filled
+dots that the recognizer interpreted as an extra 猫.
+
+To repeat the comparison, prepare the models in both checkouts and run
+this command from the updated checkout.
+
+```bash
+python benchmarks/ocr.py /path/to/4e1defbc --force-cpu --both-region-masks --runs 5 --review-sample
+```
+
+The review uses [visual corrections](review.py) to the existing JPEG test
+fixture. It requires matching detections and fails if the character edit
+distance increases on any scored line. Without `--review-sample`, comparing
+two fast checkouts still requires identical output. The reference,
+[normalization and limitations](../../README.md#reading-accuracy-on-the-sample-pages)
+apply only to these six pages, which also informed the crop adjustments.
+Twelve of the 13 incorrect readings now match. The other 108 scored lines
+remained correct. Punctuation can still differ, including a missing ellipsis
+after ネズミ算式.
+
+### Timing the crop adjustments
+
+We alternated five pairs of fresh CLI processes against `4e1defbc` on a
+shared nine-vCPU Xeon Platinum 8573C with ONNX Runtime 1.32.0. Both used
+`--fast --force_cpu --region_masks --no_cache`, prepared model files and
+the same page order. Timings include startup, OCR, page JSON, .mokuro
+and HTML export. The 18 files are JPEG, WebP and AVIF versions of the
+same six pages. All 375 lines kept their detection geometry.
+
+| Volume | Previous total seconds | Updated total seconds | Median seconds per page |
+| --- | --- | --- | --- |
+| Six JPEGs | 4.556, 3.903, 4.207, 4.323, 4.517 | 4.133, 3.917, 4.257, 4.092, 4.470 | 0.721 → 0.689 |
+| 18 files | 9.713, 9.961, 9.634, 11.078, 9.289 | 9.662, 9.101, 9.615, 9.284, 9.196 | 0.540 → 0.516 |
+
+Median CPU time went from 22.06 to 20.90 seconds on the JPEGs
+and from 69.19 to 63.26 seconds on the larger volume. The final
+CLI overlaps detector checksum verification with importing NumPy and
+OpenCV. Both graphs still wait for verification. The timing ranges
+overlap, so small differences can vary with host load.
+
 ## Compact detector
 
 The verified 1024 px model contains convolution filters whose coefficients
@@ -96,8 +157,8 @@ These are regression checks on a small sample. Near-threshold predictions
 on other pages or CPUs can differ. See the [panel review](../../README.md#reading-accuracy-on-the-sample-pages)
 for the existing fast recognizer's errors.
 
-To repeat the comparison, use a checkout of `7f964cb5` with its submodule
-initialized. Run from the new checkout after preparing both models.
+To repeat the historical comparison, use a checkout of `7f964cb5` with its submodule
+initialized. Run from `4e1defbc` after preparing both models.
 
 ```bash
 python benchmarks/ocr.py /path/to/7f964cb5 --force-cpu --both-region-masks --runs 3

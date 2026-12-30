@@ -1,6 +1,6 @@
 """Finish page geometry and refine masks only for lines that need splitting."""
 
-from functools import cache
+from functools import cached_property
 
 import cv2
 import numpy as np
@@ -16,10 +16,20 @@ def page_regions(img, boxes, lines, mask, scale, dw, dh):
         mask = cv2.resize(mask[: mask.shape[0] - dh, : mask.shape[1] - dw], (width, height))
     blocks = group_output(boxes, lines, width, height, mask)
 
-    @cache
-    def refined_mask():
-        dense = mask if isinstance(mask, np.ndarray) else mask.for_splitting()
-        refined = refine_mask(img, dense, blocks, refine_mode=REFINEMASK_ANNOTATION)
-        return refine_undetected_mask(img, dense, refined, blocks, refine_mode=REFINEMASK_ANNOTATION)
+    return blocks, PageMask(img, mask, blocks)
 
-    return blocks, refined_mask
+
+class PageMask:
+    """Allow small raw mask queries without refining the whole page."""
+
+    def __init__(self, img, raw, blocks):
+        self.img, self.raw, self.blocks = img, raw, blocks
+
+    @cached_property
+    def refined(self):
+        dense = self.raw if isinstance(self.raw, np.ndarray) else self.raw.for_splitting()
+        refined = refine_mask(self.img, dense, self.blocks, refine_mode=REFINEMASK_ANNOTATION)
+        return refine_undetected_mask(self.img, dense, refined, self.blocks, refine_mode=REFINEMASK_ANNOTATION)
+
+    def __call__(self):
+        return self.refined
