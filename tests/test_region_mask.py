@@ -21,7 +21,7 @@ def test_region_masks_require_fast():
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_region_detector_is_opt_in(enabled):
+def test_region_detector_selection(enabled):
     from mokuro.manga_page_ocr import _onnx_detector
 
     with (

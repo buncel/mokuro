@@ -21,7 +21,7 @@ class MokuroGenerator:
         self.pretrained_model_name_or_path = pretrained_model_name_or_path
         self.force_cpu = force_cpu
         self.disable_ocr = disable_ocr
-        self.fast = kwargs.get("fast", False)
+        self.fast = kwargs.get("fast")
         self.kwargs = kwargs
         self.mpocr = None
         self._overlap = False
@@ -36,6 +36,7 @@ class MokuroGenerator:
                 parallel_pages=parallel_pages,
                 **self.kwargs,
             )
+            self.fast = self.mpocr.fast
             self._overlap = self.fast and self.mpocr.text_detector.device == "cpu" and (os.cpu_count() or 1) >= 4
             if self._overlap and parallel_pages and getattr(self.mpocr.text_detector, "parallel_pages", False):
                 self._page_workers = region_workers().pages
@@ -93,7 +94,7 @@ class MokuroGenerator:
     def _page_jobs(self, volume, img_paths, progress, ignore_errors, no_cache):
         warned_about_model = False
         parallel_pages = (
-            self.kwargs.get("region_masks", False)
+            self.kwargs.get("region_masks") is not False
             and (os.cpu_count() or 1) >= 8
             and len(img_paths) >= 4
             and (self.kwargs.get("batch_size") is None or self.kwargs["batch_size"] >= 4)
@@ -112,7 +113,12 @@ class MokuroGenerator:
                         # As with --pretrained_model_name_or_path, preserve
                         # cached pages (including hand edits) unless --no_cache.
                         is_fast_page = cached.get("ocr_model") == FAST_MODEL
-                        if not self.disable_ocr and not warned_about_model and is_fast_page != self.fast:
+                        if (
+                            self.fast is not None
+                            and not self.disable_ocr
+                            and not warned_about_model
+                            and is_fast_page != self.fast
+                        ):
                             logger.warning(
                                 "Reusing cached pages from a different OCR model. "
                                 "Use --no_cache to replace existing recognition results."

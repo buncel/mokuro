@@ -1,5 +1,4 @@
 import os
-import sys
 
 import fire
 
@@ -12,8 +11,7 @@ def main():
     if "MKL_NUM_THREADS" not in os.environ:
         os.environ.setdefault("OMP_NUM_THREADS", str(min(3, os.cpu_count() or 1)))
     # Keep OpenCV from starting its own parallel loops inside page workers.
-    if any(arg.partition("=")[0] in ("--region_masks", "--region-masks") for arg in sys.argv[1:]):
-        os.environ.setdefault("OPENCV_FOR_THREADS_NUM", "1")
+    os.environ.setdefault("OPENCV_FOR_THREADS_NUM", "1")
     fire.Fire(run)
 
 

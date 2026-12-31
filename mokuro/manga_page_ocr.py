@@ -36,6 +36,21 @@ def _device(force_cpu, fast):
     return "mps" if torch.backends.mps.is_available() else "cpu"
 
 
+def _use_fast(fast, device, model):
+    if fast is False or (fast is None and (device != "cpu" or model != "kha-white/manga-ocr-base")):
+        return False
+
+    from mokuro.fast_ocr import check_dependencies
+
+    try:
+        check_dependencies()
+    except ImportError:
+        if fast:
+            raise  # An explicit request should explain what to install.
+        return False
+    return True
+
+
 def _onnx_detector(region_masks=False, *, parallel_pages=False):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -70,12 +85,12 @@ class MangaPageOcr:
         anchor_window=2,
         disable_ocr=False,
         batch_size=None,
-        fast=False,
-        region_masks=False,
+        fast=None,
+        region_masks=None,
         parallel_pages=False,
     ):
         validate_options(batch_size, fast, disable_ocr, pretrained_model_name_or_path, region_masks)
-        self.fast = fast
+        self.fast = False
         self.batch_size = batch_size
         self.text_height = text_height
         self.max_ratio_vert = max_ratio_vert
@@ -86,17 +101,20 @@ class MangaPageOcr:
         if self.disable_ocr:
             return
 
-        device = _device(force_cpu, fast)
+        device = _device(force_cpu, fast is not False)
+        fast = _use_fast(fast, device, pretrained_model_name_or_path)
+        self.fast = fast
         if self.batch_size is None:
             self.batch_size = {"cpu": 16 if fast else 4, "cuda": 32, "mps": 8}[device]
         logger.info(f"Initializing text detector, using device {device}")
         if fast:
-            from mokuro.fast_ocr import check_dependencies, load_fast_ocr
+            from mokuro.fast_ocr import load_fast_ocr
 
-            check_dependencies()
             # Initialize the detector first. ONNX Runtime applies its
             # denormal setting only when the first session is created.
             use_onnx = device == "cpu" and detector_input_size == 1024
+            if region_masks is None:
+                region_masks = use_onnx
             if region_masks and not use_onnx:
                 logger.warning("Ignoring --region_masks. It requires CPU detection and a detector input size of 1024.")
             self.text_detector = _onnx_detector(region_masks, parallel_pages=parallel_pages) if use_onnx else None
@@ -144,13 +162,14 @@ class MangaPageOcr:
         from PIL import Image
 
         if self.fast:
-            from mokuro.fast_crops import bubble_crop, line_bounds, recognition_crop, trim_ornament
+            from mokuro.fast_crops import bubble_columns, bubble_crop, line_bounds, recognition_crop, trim_ornament
             from mokuro.fast_ocr import MODEL
 
             result["ocr_model"] = MODEL
 
         crops = []
         destinations = []
+        grouped = []
         blk_list, mask_refined = self.text_detector.detect(img)
         for blk in blk_list:
             result_blk = {
@@ -165,6 +184,9 @@ class MangaPageOcr:
             if self.fast:
                 bubble = bubble_crop(img, lines, blk)
                 if bubble is not None:
+                    columns = bubble_columns(bubble, lines, blk)
+                    if columns:
+                        grouped.append((result_blk, columns))
                     x, y, r, b = result_blk["box"]
                     result_blk["lines_coords"].append([[x, y], [r, y], [r, b], [x, b]])
                     result_blk["lines"].append("")
@@ -213,6 +235,15 @@ class MangaPageOcr:
         def recognize():
             for (lines, line_idx), text in zip(destinations, self._recognize(crops), strict=True):
                 lines[line_idx] += text
+            for block, columns in grouped:
+                text = block["lines"][0]
+                if sum(count for count, _ in columns) != len(text):
+                    continue
+                block["lines"], block["lines_coords"] = [], []
+                for count, coords in columns:
+                    block["lines"].append(text[:count])
+                    block["lines_coords"].append(coords)
+                    text = text[count:]
             return result
 
         return recognize

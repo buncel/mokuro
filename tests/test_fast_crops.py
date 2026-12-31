@@ -243,3 +243,55 @@ def test_separate_columns_stay_separate_unless_reversed(page):
         assert bubble_crop(page, np.array([other, lines[0]]), block) is None
     lines[0, 3, 0] += 6
     assert bubble_crop(page, lines[::-1], block) is None
+
+
+@pytest.mark.parametrize("ambiguous", [None, "text_length", "touching", "uneven"])
+def test_grouped_vertical_lookup_keeps_one_crop(monkeypatch, page, ambiguous):
+    from benchmarks.cpu.lookup import lookup
+
+    # Overlapping detections, narrow ruby, and a shorter final column.
+    lines = np.array([rectangle(90, 10, 112, 130), rectangle(48, 10, 98, 130), rectangle(28, 10, 50, 110)])
+    block = SimpleNamespace(
+        vertical=True, language="ja", font_size=30, xyxy=[26, 10, 114, 132], lines_array=lambda: lines
+    )
+    for x, count in [(92, 6), (60, 6), (28, 5)]:
+        for i in range(count):
+            page[12 + 20 * i : 30 + 20 * i, x : x + 18] = 0
+        page[14:24, x + 20 : x + 26] = 0
+    text = "abcdefghijklmnopq"
+    if ambiguous == "text_length":
+        text = text[:-1]
+    if ambiguous == "touching":
+        page[22, 40:100] = 0
+    if ambiguous == "uneven":
+        page[32:50, 60:78] = 255
+        page[31:35, 60:78] = 0
+    monkeypatch.setattr("mokuro.manga_page_ocr.imread", lambda _: page)
+    reader = MangaPageOcr(disable_ocr=True)
+    reader.disable_ocr = False
+    reader.fast = True
+    reader.text_detector = Mock()
+    reader.text_detector.detect.return_value = ([block], None)
+    reader._recognize = Mock(return_value=[text])
+    result = reader("page")["blocks"][0]
+    assert len(reader._recognize.call_args.args[0]) == 1
+    assert result["vertical"]
+    if ambiguous:
+        assert result["lines"] == [text]
+        assert result["lines_coords"] == [rectangle(*block.xyxy).tolist()]
+        return
+
+    assert result["lines"] == ["abcdef", "ghijkl", "mnopq"]
+    assert len(result["lines_coords"]) == 3
+    for start, x, count in [(0, 101, 6), (6, 69, 6), (12, 37, 5)]:
+        previous = None
+        for row in range(count):
+            y = 21 + row * 20
+            offset, highlight = lookup(result, x, y)
+            assert offset == start + row
+            left, top, right, bottom = highlight
+            assert left <= x < right and top <= y < bottom
+            assert right - left == 18
+            if previous:
+                assert (left, top, right) == (previous[0], previous[3], previous[2])
+            previous = highlight

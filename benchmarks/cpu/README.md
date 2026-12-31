@@ -4,6 +4,30 @@ The normal CLI needs none of these benchmark tools. Run them from the fork root
 with the detector submodule and the fast OCR environment installed. They use
 the six bundled JPEG pages by default and write no OCR results to your volumes.
 
+## Vertical dictionary lookups
+
+Run this optional check with the original 1125 × 1600 JPEG and its saved
+178-page volume. The page and transcription stay outside the repository.
+The benchmark verifies the scan digest and runs fresh CPU OCR in memory.
+
+```bash
+python -m benchmarks.cpu.lookup /path/to/0160_B.jpg --saved /path/to/volume.mokuro
+```
+
+A caption on reader page 160 (printed page 158) contains three columns of
+6, 6 and 5 characters. The saved export has the correct wording and vertical
+flag, but one rectangle spans all three columns. The benchmark checks the
+wording digest, then simulates Jidoujisho's nearest-line lookup at each
+character center. It also checks that the highlight fits one printed
+character. The saved export selected 1 of 17 positions correctly and drew
+0 of 17 single-character highlights. The revised export passed both checks
+at all 17 positions.
+
+A comparison with `400a1b3` on the same CPU and model files preserved the
+joined text of all 1,571 blocks across 178 pages. Only this caption's line
+breaks and coordinates changed. This check measures one reported layout problem. Synthetic tests in `tests/test_fast_crops.py`
+exercise the same lookup geometry without the private scan.
+
 ## What shipped
 
 At `e6ef3862`, CPU fast mode gained an ONNX detector and began preparing the
@@ -442,8 +466,8 @@ took longer in a separate trial.
 
 ## Region masks
 
-Use `--fast --force_cpu --region_masks` to opt in. The default fast mode
-continues to use the original detector.
+The 1024 px fast CPU detector now uses region masks by default.
+Use `--fast --force_cpu --region_masks=False` to run the dense detector.
 
 The original CPU export computes three outputs on every page. Mokuro needs
 the text boxes and line probabilities immediately. It consults the

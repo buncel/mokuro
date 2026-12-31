@@ -200,7 +200,7 @@ def test_cpu_fast_initializes_detector_before_recognizer(monkeypatch, cpus, batc
     monkeypatch.setattr("os.cpu_count", lambda: cpus)
     monkeypatch.setattr("mokuro.fast_ocr.load_fast_ocr", lambda **kw: calls.append(kw) or object())
     MangaPageOcr(fast=True, force_cpu=True, batch_size=batch)
-    assert calls == [("detector", False), {"parallel": parallel, "parallel_pages": False}]
+    assert calls == [("detector", True), {"parallel": parallel, "parallel_pages": False}]
 
 
 def test_parallel_recognizer_isolates_inputs_and_preserves_order(monkeypatch):
@@ -323,3 +323,49 @@ def test_concurrent_page_error(tmp_path, monkeypatch, ignore):
             generator.process_volume(volume)
         assert not volume.path_mokuro.exists()
     assert not (volume.path_ocr_cache / "2.json").exists()
+
+
+@pytest.mark.parametrize(
+    "fast,device,model,expected",
+    [
+        (None, "cpu", "kha-white/manga-ocr-base", True),
+        (None, "cpu", "local-model", False),
+        (None, "cuda", "kha-white/manga-ocr-base", False),
+        (None, "mps", "kha-white/manga-ocr-base", False),
+        (False, "cpu", "kha-white/manga-ocr-base", False),
+        (True, "cuda", "kha-white/manga-ocr-base", True),
+    ],
+)
+def test_recognizer_selection(fast, device, model, expected):
+    from mokuro.manga_page_ocr import _use_fast
+
+    with patch("mokuro.fast_ocr.check_dependencies") as check:
+        assert _use_fast(fast, device, model) is expected
+        assert check.called == expected
+
+
+def test_missing_optional_backend_only_fails_for_explicit_request():
+    from mokuro.manga_page_ocr import _use_fast
+
+    with patch("mokuro.fast_ocr.check_dependencies", side_effect=ImportError("missing backend")):
+        assert not _use_fast(None, "cpu", "kha-white/manga-ocr-base")
+        with pytest.raises(ImportError, match="missing backend"):
+            _use_fast(True, "cpu", "kha-white/manga-ocr-base")
+
+
+@pytest.mark.parametrize("options,regions", [({}, True), ({"region_masks": False}, False)])
+def test_default_cpu_pipeline_uses_installed_backend(tmp_path, monkeypatch, options, regions):
+    volume = make_volume(tmp_path, 4)
+    monkeypatch.setattr("os.cpu_count", lambda: 8)
+    with (
+        patch("mokuro.fast_ocr.check_dependencies"),
+        patch("mokuro.manga_page_ocr._onnx_detector") as detector,
+        patch("mokuro.fast_ocr.load_fast_ocr") as recognize,
+        patch("mokuro.MangaPageOcr.prepare_page", return_value=lambda: {"blocks": []}),
+    ):
+        detector.return_value = SimpleNamespace(device="cpu", parallel_pages=regions)
+        generator = MokuroGenerator(force_cpu=True, **options)
+        generator.process_volume(volume)
+        assert generator.fast and generator.mpocr.batch_size == 16
+        detector.assert_called_once_with(regions, parallel_pages=regions)
+        recognize.assert_called_once_with(parallel=True, parallel_pages=regions)

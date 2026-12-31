@@ -1,8 +1,8 @@
-# Optional CPU recognizer for --fast. The separately downloaded model weights
+# Installing this backend enables fast CPU recognition by default. The weights
 # are CC BY-NC-SA 4.0. See https://huggingface.co/muscgab/manga-ocr-nar-small-distil
 manga-ocr-nar-small[cpu] @ git+https://github.com/muscgab/manga-ocr-nar.git@971b283335bd395913d47f9657cf7061b1248309
 huggingface-hub>=0.20
 jaconv
 
-# Optional one-time exports for the recognizer and --region_masks:
-# python -m pip install 'onnx>=1.16'
+# Enable one-time exports for the recognizer and region masks.
+onnx>=1.16

@@ -87,6 +87,7 @@ def _setup_and_run(
     run(
         parent_dir=input_dir,
         force_cpu=True,
+        fast=False,  # These snapshots were generated with Manga OCR.
         disable_confirmation=True,
         disable_ocr=disable_ocr,
         unzip=unzip,

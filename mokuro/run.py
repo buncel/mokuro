@@ -26,8 +26,8 @@ def run(
     as_one_file: bool = True,
     version: bool = False,
     batch_size: int | None = None,
-    fast: bool = False,
-    region_masks: bool = False,
+    fast: bool | None = None,
+    region_masks: bool | None = None,
 ):
     """
     Process manga volumes with mokuro.
@@ -45,8 +45,8 @@ def run(
         legacy_html: Enable legacy HTML output. If True, acts as if --unzip is True.
         as_one_file: Applies only to legacy HTML. If False, generate separate CSS and JS files instead of embedding them in the HTML file.
         version: Print the version of mokuro and exit.
-        fast: Use the optional distilled CPU recognizer. This changes OCR results.
-        region_masks: Try computing segmentation masks on demand with the 1024 px fast CPU detector.
+        fast: Use the noncommercial distilled recognizer. Defaults to enabled on CPU when installed.
+        region_masks: Compute masks on demand (default for the 1024 px fast CPU detector).
         batch_size: Maximum number of text crops to recognize together. Use 1 for single-crop OCR.
     """
 

@@ -51,7 +51,9 @@ git submodule update --init --recursive
 python -m pip install -e .
 ```
 
-The `mokuro` package on PyPI installs the upstream release.
+For faster noncommercial CPU recognition, also install
+[`requirements-fast.txt`](#fast-cpu-recognition). The `mokuro` package on
+PyPI installs the upstream release.
 
 # Usage
 
@@ -96,8 +98,10 @@ mokuro --parent_dir manga_title/
 
 ## OCR performance
 
-Mokuro groups text crops of similar shape on each page. The default batch size is
-4 on CPU, 32 on CUDA and ROCm, and 8 on MPS. On a CUDA or ROCm out-of-memory
+Mokuro groups text crops of similar shape on each page. Standard Manga OCR
+uses batches of 4 on CPU, 32 on CUDA and ROCm, and 8 on MPS. With the
+optional fast dependencies installed, CPU runs default to batches of 16
+and the distilled recognizer described below. On a CUDA or ROCm out-of-memory
 error, Mokuro halves the batch and retries the unfinished crops. Use
 `--batch_size=1` for the original one-crop-at-a-time recognition path.
 
@@ -106,11 +110,11 @@ decoder. It respects an existing `OMP_NUM_THREADS` or `MKL_NUM_THREADS` setting.
 The Python API leaves thread settings to the caller. Fully cached runs skip
 loading the detector and OCR libraries.
 
-### Optional fast CPU recognition
+### Fast CPU recognition
 
-For noncommercial use, `--fast` selects
+Installing `requirements-fast.txt` enables automatic CPU use of
 [manga-ocr-nar-small-distil](https://huggingface.co/muscgab/manga-ocr-nar-small-distil)
-by muscgab. The weights are licensed
+by muscgab. **For noncommercial use only.** The weights are licensed
 [CC BY-NC-SA 4.0](https://huggingface.co/muscgab/manga-ocr-nar-small-distil/blob/main/LICENSE_MODEL).
 The model reads up to 65 characters per crop in one pass on CPU. Text can differ,
 especially on sound effects, long lines and stylized lettering. The detector
@@ -119,11 +123,17 @@ fork checkout and run it on a new volume.
 
 ```bash
 python -m pip install -r requirements-fast.txt
-mokuro /path/to/volume --fast --force_cpu
+mokuro /path/to/volume
 ```
 
-Omit `--force_cpu` for automatic detector device selection. On CPU at the
-default 1024 px detector size, fast mode runs both models in ONNX Runtime.
+The CLI and Python API choose this recognizer on CPU when installed.
+Use `--fast=False` (`fast=False` in Python) to keep standard Manga OCR.
+Standard Manga OCR is also the default for CUDA, ROCm, MPS, custom model
+paths and installations without the fast dependencies. An explicit `--fast`
+requires the optional packages and selects CPU recognition even with a GPU
+detector. Use `--force_cpu` to run both stages on CPU.
+
+At the default 1024 px detector size, fast CPU mode runs both models in ONNX Runtime.
 On machines with at least four logical CPUs it detects the next page
 while recognizing the current page. Up to four workers share one OCR
 model and prepare grayscale crops independently. CPU fast mode submits
@@ -140,20 +150,14 @@ downloads a checksum-verified ONNX export of the detector (95 MB) once.
 With `HF_HUB_OFFLINE=1`, it can fall back to the cached PyTorch detector
 if the ONNX file is missing. Both modes reuse existing page results to
 protect manual corrections. To deliberately replace them with fresh
-predictions, add `--no_cache`. Pages recognized with `--fast` include the
+predictions, add `--no_cache`. Pages recognized with the distilled model include the
 model ID in `ocr_model`.
 
-### Experimental CPU detector
+### CPU region masks
 
-With the fast dependencies installed, try the new detector on a fresh volume.
-
-```bash
-python -m pip install 'onnx>=1.16'
-mokuro /path/to/volume --fast --force_cpu --region_masks
-```
-
-This keeps the full 1024 px detector input and computes a segmentation mask
-where grouping, crop adjustment or splitting needs it. The first run splits the verified
+Fast CPU recognition uses on-demand region masks by default. The detector
+keeps its full 1024 px input and computes a segmentation mask only where
+grouping, crop adjustment or splitting needs it. The first run splits the verified
 ONNX export into two cached models and removes inactive channels. Conversion
 took 1.3 seconds and 35 MB of additional disk space on the test machine.
 Upgrading leaves the older region models intact. Mokuro can still use them
@@ -165,7 +169,7 @@ with four shared recognition workers. Above eight logical CPUs the limits
 rise to eight pages and six workers. Each extra page needs scratch space.
 The larger pool used about 3 GB of RAM in our tests. Set `--batch_size=2`
 to keep the one-page lookahead and limit recognition to two crops at once.
-Omit `--region_masks` to keep the original fast detector.
+Use `--region_masks=False` to keep the original dense fast detector.
 
 At `4e1defbc` on a shared nine-vCPU Xeon, the complete command took a median of **0.64 s
 per page** for one 18-file volume and **0.93 s per page** for six JPEGs.
@@ -173,6 +177,14 @@ The larger test uses the same six pages in three formats. Model files were
 already prepared and each run did fresh OCR. The outputs matched the prior
 fast mode on those pages. See the [end-to-end measurements](benchmarks/cpu/README.md#compact-detector)
 for timing, memory use and accuracy checks.
+
+### Vertical dictionary lookups
+
+Fast OCR can read crowded Japanese columns together. When the character
+positions are clear, Mokuro exports a separate line for each column so a
+dictionary tap selects the character under it. See the [lookup benchmark](benchmarks/cpu/README.md#vertical-dictionary-lookups)
+for geometry and wording checks. Existing exports retain their saved coordinates
+until you reprocess them. Back up any hand edits before using `--no_cache`.
 
 ### Comparing two checkouts
 
@@ -184,7 +196,7 @@ original checkout, including its detector submodule.
 python benchmarks/ocr.py /path/to/original-mokuro --runs 3
 ```
 
-The benchmark uses six bundled pages by default. Pass `--volume /path/to/images`
+The benchmark defaults to standard Manga OCR on six bundled pages. Pass `--volume /path/to/images`
 to try another image directory or `--force-cpu` to test CPU inference. Each CLI
 process runs on a temporary copy. Timings include startup, processing and
 writing both .mokuro and HTML output. The benchmark reports fresh and cached
@@ -192,8 +204,8 @@ medians separately and fails if page data, text or geometry differ. With
 `--fast` it counts lines that differ from standard OCR and still checks the
 page order, coordinates and repeatability of each mode. To compare two
 versions of fast mode and require identical page data, use
-`--both-fast --force-cpu` instead. To enable the experimental detector
-and fast recognition in both checkouts, use `--both-region-masks --force-cpu`.
+`--both-fast --force-cpu` for dense masks. To compare the default fast CPU pipeline
+in both checkouts, use `--both-region-masks --force-cpu`.
 
 On the six bundled pages, three fresh CPU runs of the original fork
 (`9f79b128`) took 190.0–255.8 s (median 245.4 s). With `--fast`, three
@@ -267,8 +279,8 @@ limitations of testing on sheets of crops, CPU timings and reproduction steps.
 
 ```
 --pretrained_model_name_or_path: Name or path of the manga-ocr model.
---fast: Use optional CPU recognition with different model weights and text output.
---region_masks: Compute masks on demand with the 1024 px fast CPU detector.
+--fast: Require distilled recognition. Selected automatically on CPU when installed. Use --fast=False to opt out.
+--region_masks: Compute masks on demand (default with the 1024 px fast CPU detector).
 --batch_size: Maximum text crops per OCR batch. Set to 1 for single-crop recognition.
 --force_cpu: Force the use of CPU even if CUDA is available.
 --disable_confirmation: Disable confirmation prompt. If False, the user will be prompted to confirm the list of volumes to be processed.

@@ -72,10 +72,6 @@ def main():
     if args.runs < 1:
         parser.error("--runs must be positive")
     options = ["--force_cpu"] if args.force_cpu else []
-    if args.both_fast:
-        options.append("--fast")
-    if args.both_region_masks:
-        options.append("--region_masks")
     if args.model:
         options.append(f"--pretrained_model_name_or_path={args.model}")
 
@@ -88,9 +84,19 @@ def main():
             with tempfile.TemporaryDirectory() as work:
                 volume = Path(work) / "volume"
                 shutil.copytree(args.volume, volume)
-                flags = options + (["--fast"] if args.fast and name == "candidate" else [])
-                if name == "candidate" and args.region_masks:
-                    flags.append("--region_masks")
+                # Pin the compared modes even when optional packages change
+                # the defaults. Older checkouts predate one or both options.
+                flags = options.copy()
+                package = checkouts[name] / "mokuro"
+                fast = args.both_fast or (args.fast and name == "candidate")
+                if fast:
+                    flags.append("--fast")
+                    if args.both_region_masks or (name == "candidate" and args.region_masks):
+                        flags.append("--region_masks")
+                    elif (package / "region_mask.py").is_file():
+                        flags.append("--region_masks=False")
+                elif (package / "fast_ocr.py").is_file():
+                    flags.append("--fast=False")
                 for mode in timings:
                     elapsed, pages = measure(checkouts[name], volume, flags, cached=mode == "cached")
                     print(f"{name} {mode} run {run + 1}: {elapsed:.3f}s", flush=True)
@@ -114,7 +120,7 @@ def main():
 
         review(geometry, original, updated)
     elif changed and not args.fast:
-        raise RuntimeError("Default recognition output changed")
+        raise RuntimeError("Standard recognition output changed")
     for mode, times in timings.items():
         before, after = median(times["baseline"]), median(times["candidate"])
         print(f"{mode} median: {before:.3f}s -> {after:.3f}s ({before / after:.2f}x)")

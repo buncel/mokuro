@@ -170,6 +170,46 @@ def line_bounds(img, lines):
     return bounds
 
 
+def _ink_runs(active):
+    edges = np.flatnonzero(np.diff(active, prepend=False, append=False))
+    return edges.reshape(-1, 2)
+
+
+def bubble_columns(crop, lines, block):
+    """Locate separately tappable columns inside a single recognition crop."""
+    x, y, _, _ = block.xyxy
+    size = block.font_size
+    ink = crop[:, :, 1] < 128
+    # Furigana can share a detection with the next column. Require a clear
+    # gutter and count only full-width columns supported by the detector.
+    spans = [(a, b) for a, b in _ink_runs(ink.any(axis=0)) if b - a >= 0.5 * size]
+    if len(spans) != len(lines):
+        return None
+
+    columns = []
+    centers = sorted(lines[:, :, 0].mean(axis=1), reverse=True)
+    for (a, b), center in zip(reversed(spans), centers, strict=True):
+        width = b - a
+        if abs(x + (a + b) / 2 - center) > 0.4 * width:
+            return None
+        rows = _ink_runs(ink[:, a:b].any(axis=1))
+        if len(rows) < 2:
+            return None
+        top, bottom = rows[0, 0], rows[-1, 1]
+        pitch = (bottom - top) / len(rows)
+        if not 0.8 * width <= pitch <= 1.5 * width:
+            return None
+        # Reject internal gaps in kanji and irregular spacing. The reader
+        # divides each exported line into equal-sized character cells.
+        expected = top + (np.arange(len(rows)) + 0.5) * pitch
+        if np.max(abs(rows.mean(axis=1) - expected)) > 0.2 * pitch:
+            return None
+        left, right = int(x + a), int(x + b)
+        top, bottom = int(y + top), int(y + bottom)
+        columns.append((len(rows), [[left, top], [right, top], [right, bottom], [left, bottom]]))
+    return columns
+
+
 def bubble_crop(img, lines, block):
     """Read crowded vertical columns together when splitting can duplicate kana."""
     if not block.vertical or not 2 <= len(lines) <= 5 or block.language != "ja":
