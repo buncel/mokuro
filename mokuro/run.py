@@ -147,9 +147,9 @@ def run(
 
             try:
                 volume.unzip(tmp_dir)
-                mg.process_volume(volume, ignore_errors=ignore_errors, no_cache=no_cache)
+                pages = mg.process_volume(volume, ignore_errors=ignore_errors, no_cache=no_cache)
                 if legacy_html:
-                    generate_legacy_html(volume, as_one_file=as_one_file, ignore_errors=ignore_errors)
+                    generate_legacy_html(volume, as_one_file=as_one_file, ignore_errors=ignore_errors, pages=pages)
 
             except Exception:  # noqa: BLE001 - Log the traceback and continue with the other volumes.
                 logger.exception(f"Error while processing {volume.path_in}")

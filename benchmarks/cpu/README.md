@@ -4,6 +4,32 @@ The normal CLI needs none of these benchmark tools. Run them from the fork root
 with the detector submodule and the fast OCR environment installed. They use
 the six bundled JPEG pages by default and write no OCR results to your volumes.
 
+## Startup and cached exports
+
+On Linux the fast path can skip the initial PyTorch import when a CUDA
+wheel is installed, neither the NVIDIA nor WSL device is present and
+the system cannot load the CUDA driver. Other accelerator builds still
+use PyTorch's device check. The startup saving applies once per process.
+For cached pages the CLI now shares one image scan and one JSON read per
+page between the .mokuro and HTML exports. Each run reads edits from disk.
+
+We alternated fresh CLI processes with `c4ac503` on a Ryzen AI MAX+ 395
+with the Linux CUDA 13.2 PyTorch wheel, no NVIDIA driver and prepared
+ONNX graphs. We used automatic device selection, `--disable_confirmation`
+and the default HTML export. Fresh runs added `--no_cache`. Every run
+produced byte-identical .mokuro and HTML files for the same input paths
+and volume IDs.
+
+| Input | Pairs | Median before | Median after |
+| --- | ---: | ---: | ---: |
+| Six bundled JPEGs, fresh | 5 | 2.72 s | 1.57 s |
+| 178 JPEGs, fresh | 3 | 19.88 s | 18.91 s |
+| Same 178 JPEGs, cached | 7 | 0.14 s | 0.12 s |
+
+Median peak resident memory on the full fresh volume fell from 3.15 GiB
+to 2.70 GiB. CPU-only PyTorch wheels and `--force_cpu` already skipped the
+device probe, so those configurations only benefit from the export changes.
+
 ## CPU profiling
 
 Run this from the checkout with at least eight logical CPUs and a directory

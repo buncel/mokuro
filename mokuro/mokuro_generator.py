@@ -58,12 +58,15 @@ class MokuroGenerator:
         # The region detector can run several whole pages concurrently, with
         # one shared crop pool. Bound in-flight pages even on long volumes.
         img_paths = volume.get_img_paths()
+        # Keep HTML in image order even when JSON filenames sort differently.
+        # This snapshot is local to one run, so later runs see manual edits.
+        pages = dict.fromkeys(img_paths.values())
         pending = set()
         with (
             tqdm(total=len(img_paths), desc="Processing pages...") as progress,
             ThreadPoolExecutor(max_workers=region_workers().pages) as pool,
         ):
-            for path, recognize in self._page_jobs(volume, img_paths, progress, ignore_errors, no_cache):
+            for path, recognize in self._page_jobs(volume, pages, progress, ignore_errors, no_cache):
                 if self._overlap:
                     if len(pending) >= self._page_workers:
                         done, pending = wait(pending, return_when=FIRST_COMPLETED)
@@ -78,7 +81,8 @@ class MokuroGenerator:
                 task.result()
                 progress.update()
 
-        self.generate_mokuro_file(volume, ignore_errors=ignore_errors)
+        self.generate_mokuro_file(volume, ignore_errors=ignore_errors, img_paths=img_paths, pages=pages)
+        return pages
 
     @staticmethod
     def _save_page(path, recognize, ignore_errors):
@@ -91,18 +95,20 @@ class MokuroGenerator:
                 raise
             logger.error(f"Could not process {path}: {exc}")
 
-    def _page_jobs(self, volume, img_paths, progress, ignore_errors, no_cache):
+    def _page_jobs(self, volume, pages, progress, ignore_errors, no_cache):
         warned_about_model = False
         parallel_pages = (
             self.kwargs.get("region_masks") is not False
             and (os.cpu_count() or 1) >= 8
-            and len(img_paths) >= 4
+            and len(pages) >= 4
             and (self.kwargs.get("batch_size") is None or self.kwargs["batch_size"] >= 4)
         )
 
-        for img_path_rel in img_paths.values():
+        root = volume.path_in
+        cache = volume.path_ocr_cache
+        for img_path_rel in pages:
             try:
-                json_path = (volume.path_ocr_cache / img_path_rel).with_suffix(".json")
+                json_path = (cache / img_path_rel).with_suffix(".json")
 
                 if not no_cache:
                     try:
@@ -124,11 +130,12 @@ class MokuroGenerator:
                                 "Use --no_cache to replace existing recognition results."
                             )
                             warned_about_model = True
+                        pages[img_path_rel] = cached
                         progress.update()
                         continue
 
                 self.init_models(parallel_pages=parallel_pages)
-                img_path = volume.path_in / img_path_rel
+                img_path = root / img_path_rel
                 if self._overlap and self._page_workers == 1:
                     recognize = self.mpocr.prepare_page(img_path)
                 else:
@@ -142,9 +149,13 @@ class MokuroGenerator:
             yield json_path, recognize
 
     @staticmethod
-    def generate_mokuro_file(volume: Volume, ignore_errors=False):
+    def generate_mokuro_file(volume: Volume, ignore_errors=False, *, img_paths=None, pages=None):
         json_paths = volume.get_json_paths()
-        img_paths = volume.get_img_paths()
+        if img_paths is None:
+            img_paths = volume.get_img_paths()
+        if pages is None:
+            pages = {}
+        cache = volume.path_ocr_cache
 
         out = {
             "version": __version__,
@@ -158,7 +169,10 @@ class MokuroGenerator:
         for key, json_path_rel in json_paths.items():
             try:
                 img_path_rel = img_paths[key]
-                page_json = load_json(volume.path_ocr_cache / json_path_rel)
+                page_json = pages.get(img_path_rel)
+                if page_json is None:
+                    page_json = load_json(cache / json_path_rel)
+                    pages[img_path_rel] = page_json
                 page_json["img_path"] = str(img_path_rel).replace("\\", "/")
                 out["pages"].append(page_json)
             except Exception as e:

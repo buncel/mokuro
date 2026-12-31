@@ -369,3 +369,97 @@ def test_default_cpu_pipeline_uses_installed_backend(tmp_path, monkeypatch, opti
         assert generator.fast and generator.mpocr.batch_size == 16
         detector.assert_called_once_with(regions, parallel_pages=regions)
         recognize.assert_called_once_with(parallel=True, parallel_pages=regions)
+
+
+@pytest.mark.parametrize(
+    ("platform", "library", "device", "driver", "skip"),
+    [
+        ("linux", "libtorch_cuda.so", None, False, True),
+        ("linux", "libtorch_cuda.so", None, True, False),
+        ("linux", "libtorch_cuda.so", "/dev/nvidiactl", False, False),
+        ("linux", "libtorch_cuda.so", "/dev/dxg", False, False),
+        ("linux", "libtorch_hip.so", None, False, False),
+        ("linux", "unknown", None, False, False),
+        ("darwin", "libtorch_cuda.so", None, False, False),
+    ],
+)
+def test_cuda_wheel_driver_probe(tmp_path, platform, library, device, driver, skip):
+    from mokuro.manga_page_ocr import _cuda_wheel_without_driver
+
+    libs = tmp_path / "torch/lib"
+    libs.mkdir(parents=True)
+    (libs / library).touch()
+    dist = SimpleNamespace(locate_file=tmp_path.joinpath)
+    with (
+        patch("sys.platform", platform),
+        patch("os.path.exists", side_effect=lambda path: path == device),
+        patch("ctypes.CDLL", side_effect=None if driver else OSError("no driver")) as load,
+    ):
+        assert _cuda_wheel_without_driver(dist) is skip
+        if driver or skip:
+            load.assert_called_once_with("libcuda.so.1")
+        else:
+            load.assert_not_called()
+
+
+def test_fast_cpu_startup_can_skip_torch(monkeypatch):
+    import sys
+
+    from mokuro.manga_page_ocr import _device
+
+    monkeypatch.delitem(sys.modules, "torch")
+    dist = SimpleNamespace(version="2.16.0")
+    with (
+        patch("importlib.metadata.distribution", return_value=dist),
+        patch("mokuro.manga_page_ocr._cuda_wheel_without_driver", return_value=True) as probe,
+    ):
+        assert _device(False, True) == "cpu"
+        probe.assert_called_once_with(dist)
+        assert "torch" not in sys.modules
+
+
+def test_loaded_torch_still_selects_accelerator():
+    from mokuro.manga_page_ocr import _device
+
+    with (
+        patch.object(torch.cuda, "is_available", return_value=True),
+        patch("mokuro.manga_page_ocr._cuda_wheel_without_driver") as probe,
+    ):
+        assert _device(False, True) == "cuda"
+        assert _device(True, True) == "cpu"
+        probe.assert_not_called()
+
+
+def test_cached_exports_share_one_scan_and_pick_up_later_edits(tmp_path):
+    from mokuro.legacy.overlay_generator import generate_legacy_html
+    from mokuro.utils import load_json
+
+    volume = make_volume(tmp_path, 2)
+    volume.path_ocr_cache.mkdir(parents=True)
+    page = {"img_width": 32, "img_height": 64, "blocks": []}
+    for i in range(2):
+        (volume.path_ocr_cache / f"{i}.json").write_text(json.dumps(page), encoding="utf-8")
+
+    generator = MokuroGenerator()
+    with (
+        patch.object(volume, "get_img_paths", wraps=volume.get_img_paths) as scan,
+        patch("mokuro.mokuro_generator.load_json", wraps=load_json) as read,
+        patch("mokuro.legacy.overlay_generator.load_json", side_effect=AssertionError("duplicate read")),
+    ):
+        pages = generator.process_volume(volume)
+        generate_legacy_html(volume, pages=pages)
+        scan.assert_called_once()
+        assert read.call_count == 2
+
+    output = volume.path_mokuro.with_suffix(".html")
+    html = output.read_bytes()
+    generate_legacy_html(volume)
+    assert output.read_bytes() == html
+
+    manual = volume.path_ocr_cache / "0.json"
+    page["img_width"] = 123
+    manual.write_text(json.dumps(page), encoding="utf-8")
+    generate_legacy_html(volume, pages=generator.process_volume(volume))
+    assert "width:123;" in output.read_text(encoding="utf-8")
+    assert load_json(volume.path_mokuro)["pages"][0]["img_width"] == 123
+    assert load_json(manual) == page

@@ -108,7 +108,9 @@ error, Mokuro halves the batch and retries the unfinished crops. Use
 The CLI defaults to at most three OpenMP threads to reduce contention in the
 decoder. It respects an existing `OMP_NUM_THREADS` or `MKL_NUM_THREADS` setting.
 The Python API leaves thread settings to the caller. Fully cached runs skip
-loading the detector and OCR libraries.
+loading the detector and OCR libraries. Within one run, the .mokuro and
+legacy HTML exports share a single image scan and the same page data.
+The next run reads the cache again to pick up hand edits.
 
 ### Fast CPU recognition
 
@@ -132,6 +134,10 @@ Standard Manga OCR is also the default for CUDA, ROCm, MPS, custom model
 paths and installations without the fast dependencies. An explicit `--fast`
 requires the optional packages and selects CPU recognition even with a GPU
 detector. Use `--force_cpu` to run both stages on CPU.
+
+On Linux with a CUDA build of PyTorch and no NVIDIA driver, the fast CPU
+path can skip importing PyTorch for device detection. This saves startup
+time on short runs. See the [startup benchmarks](benchmarks/cpu/README.md#startup-and-cached-exports).
 
 At the default 1024 px detector size, fast CPU mode runs both models in ONNX Runtime.
 On machines with at least four logical CPUs it detects the next page

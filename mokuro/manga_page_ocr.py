@@ -1,4 +1,5 @@
 import os
+import sys
 
 from loguru import logger
 
@@ -15,18 +16,39 @@ def validate_options(batch_size, fast, disable_ocr, pretrained_model_name_or_pat
         raise ValueError("--fast cannot be combined with --disable_ocr or a custom Manga OCR model")
 
 
+def _cuda_wheel_without_driver(dist):
+    """Only skip the Linux CUDA probe when the driver library is absent."""
+    if sys.platform != "linux":
+        return False
+
+    libs = dist.locate_file("torch/lib")
+    if not (libs / "libtorch_cuda.so").is_file() or (libs / "libtorch_hip.so").is_file():
+        return False
+    # Leave native NVIDIA devices and WSL to PyTorch even when their
+    # driver is outside the dynamic loader's usual search path.
+    if os.path.exists("/dev/nvidiactl") or os.path.exists("/dev/dxg"):
+        return False
+
+    import ctypes
+
+    try:
+        ctypes.CDLL("libcuda.so.1")
+    except OSError:
+        return True
+    return False
+
+
 def _device(force_cpu, fast):
     if force_cpu:
         return "cpu"
-    if fast:
-        # CPU-only wheels cannot provide an accelerator. Other builds must
-        # still probe for CUDA, ROCm or MPS as usual.
-        from importlib.metadata import PackageNotFoundError, version
+    if fast and "torch" not in sys.modules:
+        from importlib.metadata import PackageNotFoundError, distribution
 
         try:
-            if version("torch").endswith("+cpu"):
-                return "cpu"
+            dist = distribution("torch")
         except PackageNotFoundError:
+            return "cpu"
+        if dist.version.endswith("+cpu") or _cuda_wheel_without_driver(dist):
             return "cpu"
 
     import torch

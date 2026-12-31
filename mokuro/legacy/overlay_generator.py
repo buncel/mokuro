@@ -41,7 +41,7 @@ ABOUT_DEMO = (
 )
 
 
-def generate_legacy_html(volume: Volume, as_one_file=True, is_demo=False, ignore_errors=False):
+def generate_legacy_html(volume: Volume, as_one_file=True, is_demo=False, ignore_errors=False, *, pages=None):
     assert volume.path_in.is_dir(), f"{volume.path_in} must be a directory"
     out_dir = volume.path_title
 
@@ -50,16 +50,17 @@ def generate_legacy_html(volume: Volume, as_one_file=True, is_demo=False, ignore
         shutil.copy(STYLES_PATH, out_dir / "styles.css")
         shutil.copy(PANZOOM_PATH, out_dir / "panzoom.min.js")
 
-    img_paths = volume.get_img_paths()
+    if pages is None:
+        pages = dict.fromkeys(volume.get_img_paths().values())
 
     page_htmls = []
-
-    for img_path_rel in img_paths.values():
+    root = volume.path_in
+    for img_path_rel, result in pages.items():
         try:
-            json_path = (volume.path_ocr_cache / img_path_rel).with_suffix(".json")
-            assert json_path.is_file(), f"missing {json_path}"
-            result = load_json(json_path)
-            page_html = get_page_html(result, volume.path_in.name / img_path_rel)
+            if result is None:
+                json_path = (volume.path_ocr_cache / img_path_rel).with_suffix(".json")
+                result = load_json(json_path)
+            page_html = get_page_html(result, root.name / img_path_rel)
             page_htmls.append(page_html)
         except Exception as e:
             if ignore_errors:

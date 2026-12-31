@@ -96,10 +96,11 @@ class Volume:
         return json_paths
 
     def get_img_paths(self):
-        assert self.path_in.is_dir()
+        root = self.path_in
+        assert root.is_dir()
         img_paths = natsorted(
-            p.relative_to(self.path_in)
-            for p in self.path_in.glob("**/*")
+            p.relative_to(root)
+            for p in root.glob("**/*")
             if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".avif")
         )
         img_paths = {p.with_suffix(""): p for p in img_paths}
