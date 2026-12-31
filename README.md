@@ -158,8 +158,8 @@ model ID in `ocr_model`.
 Fast CPU recognition uses on-demand region masks by default. The detector
 keeps its full 1024 px input and computes a segmentation mask only where
 grouping, crop adjustment or splitting needs it. The first run splits the verified
-ONNX export into two cached models and removes inactive channels. Conversion
-took 1.3 seconds and 35 MB of additional disk space on the test machine.
+ONNX export into two cached models and removes inactive channels from
+convolutions and upsampling layers. The new files use 32 MB of disk space.
 Upgrading leaves the older region models intact. Mokuro can still use them
 if the exporter is missing or the cache is read-only. If region setup fails,
 it falls back to the original detector.
@@ -170,6 +170,8 @@ rise to eight pages and six workers. Each extra page needs scratch space.
 The larger pool used about 3 GB of RAM in our tests. Set `--batch_size=2`
 to keep the one-page lookahead and limit recognition to two crops at once.
 Use `--region_masks=False` to keep the original dense fast detector.
+To measure time spent on detection and recognition for your own pages,
+see [CPU profiling](benchmarks/cpu/README.md#cpu-profiling).
 
 At `4e1defbc` on a shared nine-vCPU Xeon, the complete command took a median of **0.64 s
 per page** for one 18-file volume and **0.93 s per page** for six JPEGs.

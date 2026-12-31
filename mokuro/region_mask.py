@@ -27,23 +27,25 @@ def _export(source, body, head):
 
     logger.info("Preparing the CPU detector and mask models for first use")
     model = onnx.shape_inference.infer_shapes(onnx.load(source))
-    extractor = onnx.utils.Extractor(model)
+    # Compact both branches together so their shared feature dimensions agree.
+    compact_channels(model.graph)
+    extractor = onnx.utils.Extractor(onnx.shape_inference.infer_shapes(model))
     detector = extractor.extract_model(["images"], ["blk", LINE_PROBABILITY, *FEATURES])
     mask = extractor.extract_model(list(FEATURES), ["seg"])
     # The mask head is fully convolutional. Let ORT infer spatial extents
     # for each crop, retaining static batch and channel dimensions.
+    del mask.graph.value_info[:]
     for tensor in [*mask.graph.input, *mask.graph.output]:
         for dim in tensor.type.tensor_type.shape.dim[2:]:
             dim.ClearField("dim_value")
     for submodel, path in [(detector, body), (mask, head)]:
-        compact_channels(submodel.graph)
         onnx.checker.check_model(submodel, full_check=True)
         onnx.save(submodel, path)
 
 
 def split_detector(source):
     """Build both subgraphs from the verified original once per cache."""
-    directory = source.with_name(source.name + ".regions-v2")
+    directory = source.with_name(source.name + ".regions-v3")
     body, head = directory / "detector.onnx", directory / "mask.onnx"
     if body.is_file() and head.is_file():
         return body, head
@@ -61,12 +63,15 @@ def split_detector(source):
     except (ImportError, OSError):
         # A previous installation can still run offline without the exporter
         # or write access to the cache.
-        old = source.with_name(source.name + ".regions-v1")
-        previous = old / body.name, old / head.name
-        if not all(path.is_file() for path in previous):
-            raise
-        logger.warning("Using the previous region models. Install onnx>=1.16 and allow cache writes to upgrade.")
-        return previous
+        for suffix in (".regions-v2", ".regions-v1"):
+            old = source.with_name(source.name + suffix)
+            previous = old / body.name, old / head.name
+            if all(path.is_file() for path in previous):
+                logger.warning(
+                    "Using the previous region models. Install onnx>=1.16 and allow cache writes to upgrade."
+                )
+                return previous
+        raise
     return body, head
 
 

@@ -4,6 +4,68 @@ The normal CLI needs none of these benchmark tools. Run them from the fork root
 with the detector submodule and the fast OCR environment installed. They use
 the six bundled JPEG pages by default and write no OCR results to your volumes.
 
+## CPU profiling
+
+Run this from the checkout with at least eight logical CPUs and a directory
+of at least four pages. The profiler copies the directory to temporary storage
+and runs fresh OCR there, leaving your page results alone.
+
+```bash
+python -m benchmarks.cpu.stages /path/to/volume
+```
+
+The measured interval starts after model initialization and includes page
+JSON and .mokuro output. The parallel region pipeline uses single-threaded
+ONNX sessions. The profiler measures CPU time on each calling thread,
+excluding waits. Percentages are shares of total process CPU time. Workers
+overlap, so their times can add up to more than the elapsed time. Other
+work includes page layout analysis, crop extraction, scheduling and export.
+
+### Smaller upsampling layers
+
+The v3 region export checks the weights of each bias-free transposed
+convolution and the scale, bias, mean and variance of its batch normalization
+layer. It drops a channel only when every one of those values is zero or
+subnormal under the detector's flush-to-zero setting. It rounds the retained
+width up to a multiple of 16. Two of the most expensive layers shrink from
+256 and 128 channels to 32 each. Both branches are converted together before
+splitting the model so that the detector and mask head agree on their shared
+feature shapes. The v3 cache takes 31.9 MB. Older caches stay intact.
+
+Ordinary grayscale and RGB JPEGs now decode directly to BGR with OpenCV.
+Pillow still handles other formats, CMYK, JPEGs with missing end markers
+and decoder failures. The new path ignores EXIF rotation to preserve the
+coordinate system used by existing exports.
+
+### Full-volume comparison
+
+We ran three alternating pairs against `3a25eeb` on a Ryzen AI MAX+ 395
+(16 cores, 32 threads) with ONNX Runtime 1.32.0. Both versions used the
+default CLI, cached model files and fresh page OCR on the same 178 JPEGs.
+Timings include startup and JSON, .mokuro and HTML export. Peak memory is
+the median of the process high-water marks reported by GNU time.
+
+| Metric | Before | With v3 and JPEG decoding |
+| --- | ---: | ---: |
+| Elapsed time in run order (s) | 25.14, 24.50, 24.20 | 22.77, 22.74, 21.04 |
+| Median elapsed time (s) | 24.50 | 22.74 |
+| Median CPU time (s) | 218.47 | 197.13 |
+| Median peak memory (GiB) | 4.94 | 3.07 |
+
+All 178 page records matched, including the 1,571 blocks, 2,983 lines and
+their coordinates. A separate profile of the updated pipeline attributed
+56.8% of CPU time to 3,067 recognition calls, 31.0% to 178 detector calls,
+6.9% to 561 mask calls, 1.3% to packing crops and 0.4% to decoding.
+The mix depends on the number of text regions and their layout.
+
+On the six bundled JPEGs the raw line probabilities differed by at most
+0.00000155, and 35 pixels in the full-size 8-bit masks differed by one
+level. Floating-point rounding can change with layer width. All 121
+reviewed lines still matched the transcription. Across the JPEG, WebP
+and AVIF versions, the exported geometry and all 376 lines matched
+`3a25eeb`. The two JPEG decoders also produced identical BGR pixels for
+all 184 JPEGs tested.
+
 ## Vertical dictionary lookups
 
 Run this optional check with the original 1125 × 1600 JPEG and its saved

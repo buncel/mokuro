@@ -125,9 +125,10 @@ def test_split_cached_only_after_both_graphs_are_ready(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("error", [ImportError(), PermissionError()])
-def test_previous_region_cache_still_works_without_conversion(tmp_path, error):
+@pytest.mark.parametrize("version", [1, 2])
+def test_previous_region_cache_still_works_without_conversion(tmp_path, error, version):
     source = tmp_path / "source.onnx"
-    previous = tmp_path / "source.onnx.regions-v1"
+    previous = tmp_path / f"source.onnx.regions-v{version}"
     previous.mkdir()
     files = previous / "detector.onnx", previous / "mask.onnx"
     for path in files:
@@ -160,3 +161,34 @@ def test_split_line_halves_reconstruct_the_visible_mask(shape, padding):
     dense = mask.full
     assert mask.for_splitting() is dense
     assert len(mask.session.calls) == 3
+
+
+def test_export_preserves_dynamic_mask_shapes(tmp_path, monkeypatch):
+    onnx = pytest.importorskip("onnx")
+    from onnx import TensorProto, helper
+
+    # Even an intermediate shape left over from the original page fixes
+    # the output size in ONNX Runtime when requesting a smaller tile.
+    monkeypatch.setattr(region_mask, "FEATURES", {"feature": 1})
+    monkeypatch.setattr(region_mask, "LINE_PROBABILITY", "lines")
+    nodes = [
+        helper.make_node("Relu", ["images"], ["feature"]),
+        helper.make_node("Identity", ["feature"], ["blk"]),
+        helper.make_node("Identity", ["feature"], ["lines"]),
+        helper.make_node("Relu", ["feature"], ["middle"]),
+        helper.make_node("Sigmoid", ["middle"], ["seg"]),
+    ]
+
+    def tensor(name):
+        return helper.make_tensor_value_info(name, TensorProto.FLOAT, [1, 3, 32, 32])
+
+    graph = helper.make_graph(nodes, "regions", [tensor("images")], [tensor(n) for n in ("blk", "lines", "seg")])
+    source = tmp_path / "source.onnx"
+    onnx.save(helper.make_model(graph), source)
+    body, head = split_detector(source)
+    assert body.parent.name.endswith(".regions-v3")
+    mask = onnx.shape_inference.infer_shapes(onnx.load(head)).graph
+    for tensor in [*mask.input, *mask.value_info, *mask.output]:
+        dims = tensor.type.tensor_type.shape.dim
+        assert [d.dim_value for d in dims[:2]] == [1, 3]
+        assert all(not d.HasField("dim_value") for d in dims[2:])

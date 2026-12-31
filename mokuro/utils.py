@@ -30,6 +30,22 @@ def dump_json(obj, path):
         f.write(json.dumps(obj, ensure_ascii=False, cls=NumpyEncoder))
 
 
+def _decode_jpeg(img):
+    import cv2
+    import numpy as np
+
+    # OpenCV can silently fill a truncated scan with gray. Leave missing
+    # end markers and decoder failures to Pillow.
+    img.fp.seek(0)
+    data = img.fp.read()
+    if not data.endswith(b"\xff\xd9"):
+        return None
+    try:
+        return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    except cv2.error:
+        return None
+
+
 def imread(path):
     """Read an image as a BGR array. Animated images decode to their first frame."""
     import cv2
@@ -38,6 +54,12 @@ def imread(path):
 
     try:
         with Image.open(path) as img:
+            # Decode ordinary scans directly to BGR. Keep the original page
+            # orientation and leave CMYK, animation and other formats to Pillow.
+            if img.format == "JPEG" and img.mode in ("L", "RGB"):
+                pixels = _decode_jpeg(img)
+                if pixels is not None:
+                    return pixels
             return cv2.cvtColor(np.array(img.convert("RGB")), cv2.COLOR_RGB2BGR)
     except (FileNotFoundError, IsADirectoryError, PermissionError):
         raise  # not a decoding problem
