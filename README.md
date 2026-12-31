@@ -141,9 +141,11 @@ up to 16 crops per batch by default. Use `--batch_size=1` to process one
 crop at a time. Other detector sizes and GPU detection use PyTorch.
 
 If `onnx` is installed, the parallel recognizer also caches an optimized
-copy of the pinned graph (about 31 MB on disk). It falls back to the
-original graph if the export is unavailable. The image size, patch budget
-and model weights stay the same.
+copy of the pinned graph (about 31 MB on disk). It processes large encoder
+matrices in smaller groups of columns and splits decoder weights once
+during conversion. The image size, patch budget and model weights stay
+the same. If conversion is unavailable, Mokuro can still use the previous
+cache or the original graph. See the [recognizer benchmark](benchmarks/cpu/README.md#recognizer-matrices).
 
 The first run downloads the recognizer and vocabulary. CPU fast mode also
 downloads a checksum-verified ONNX export of the detector (95 MB) once.

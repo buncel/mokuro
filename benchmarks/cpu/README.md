@@ -453,6 +453,56 @@ done
 python benchmarks/ocr.py /path/to/7f964cb5 --force-cpu --both-region-masks --runs 3 --volume "$volume"
 ```
 
+## Recognizer matrices
+
+The v2 recognizer cache uses smaller matrix products in all six gated
+encoder layers. Each pair of 1,536-column outputs is processed in four
+groups of 384 columns. Each group uses the original sigmoid, multiplication
+order and quantization parameters. The next layer receives the concatenated
+8-bit results in the original order. This reduces the size of the temporary
+floating-point arrays without splitting any dot products.
+
+Eleven decoder projections also use separate constant matrices for each
+output group. This removes 25 runtime slices. Each column keeps its original
+scale and zero point. The conversion is limited to the two checksum-pinned
+model files. It leaves v1 intact. The optional exporter writes the new graph
+to a temporary file before replacing the cache entry.
+
+To compare with an earlier cache, run the following command using its path.
+It packs crops from the six bundled JPEGs once, warms both sessions, checks
+every output ID and times six alternating pairs. Inference uses the same
+shared crop worker count for each version.
+
+```bash
+python -m benchmarks.cpu.recognition --baseline-graph /path/to/previous-graph.onnx
+```
+
+On a Ryzen AI MAX+ 395 with ONNX Runtime 1.32.0 and six crop workers,
+the median inference time for the 126 bundled crops fell from 0.682 s
+to 0.633 s. All 8,190 IDs matched. A separate set of 300 prepared crops
+from a full volume took 1.588 s with v1 and 1.504 s with v2, measured
+as the median of five alternating pairs.
+
+On the same machine, the following three alternating pairs compared
+the default CLI at `c3892b2` with v2 on that full volume. Each
+process used a prepared graph, ran fresh OCR on the same 178 JPEGs and
+exported JSON, .mokuro and HTML. One earlier pair overlapped a separate
+verification job and is excluded.
+
+| Metric | v1 | v2 |
+| --- | ---: | ---: |
+| Elapsed seconds in run order | 21.42, 20.96, 21.27 | 20.34, 20.25, 20.32 |
+| Median elapsed seconds | 21.27 | 20.32 |
+| Median CPU seconds | 183.14 | 175.91 |
+
+The signed-weight model produced identical page records on all 178 pages.
+A separate check compared the 65 output IDs per crop before decoding. All
+199,355 IDs matched on 3,067 crops. The unsigned-weight variant is covered
+by synthetic graph tests. These results depend on CPU and document layout.
+The shorter six-page CLI comparison did not show a speedup. Median fresh
+time over three pairs rose from 1.664 s to 1.717 s, including startup.
+All 125 lines and their coordinates matched.
+
 ## Parallel recognition
 
 At `7f964cb5`, the CPU path began using a shared pool of up to four recognition workers.
